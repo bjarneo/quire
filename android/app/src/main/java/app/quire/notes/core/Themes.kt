@@ -3,10 +3,7 @@ package app.quire.notes.core
 import kotlin.math.pow
 import kotlin.math.roundToInt
 
-/**
- * A colour in linear sRGB with straight alpha, as the desktop app keeps colours. Mixes happen in
- * linear light, so the tones match the desktop app.
- */
+/** A colour in linear sRGB with straight alpha, as the desktop app keeps colours. */
 data class Rgb(val r: Float, val g: Float, val b: Float, val a: Float = 1f) {
     fun alpha(a: Float) = copy(a = a)
 
@@ -14,6 +11,18 @@ data class Rgb(val r: Float, val g: Float, val b: Float, val a: Float = 1f) {
     fun mix(o: Rgb, t: Float): Rgb {
         fun m(x: Float, y: Float) = x + (y - x) * t
         return Rgb(m(r, o.r), m(g, o.g), m(b, o.b), m(a, o.a))
+    }
+
+    /**
+     * [t] of the way from this colour to [o] in sRGB values, as CSS mixes colours. In linear
+     * light the same step is far too strong on a dark background and too weak on a light one.
+     */
+    fun blend(o: Rgb, t: Float): Rgb {
+        fun m(x: Float, y: Float): Float {
+            val (ex, ey) = encode(x) to encode(y)
+            return decode(ex + (ey - ex) * t)
+        }
+        return Rgb(m(r, o.r), m(g, o.g), m(b, o.b), a + (o.a - a) * t)
     }
 
     fun luminance(): Float = 0.2126f * r + 0.7152f * g + 0.0722f * b
@@ -86,6 +95,12 @@ data class Pal(
     val selEditor: Rgb,
     val scrimPalette: Rgb,
     val scrimSettings: Rgb,
+    /** The fill of a surface that floats over the screen: menus, dialogs and messages. */
+    val raised: Rgb,
+    /** The hairline around a floating surface. */
+    val ring: Rgb,
+    /** The tint of the shadow under a floating surface. */
+    val shade: Rgb,
 )
 
 /** A built-in theme: background, sidebar, ink, second ink, muted text, faint marks, accent and error. */
@@ -136,8 +151,9 @@ object Themes {
         hover = Rgb.of("#463214", .06f), act = Rgb.of("#463214", .09f), acc = Rgb.of("#7a4fba"), soft = Rgb.of("#ebe3f5"),
         code = Rgb.of("#efe9de"), err = Rgb.of("#b0432f"), button = Rgb.of("#7d52bd"), buttonHover = Rgb.of("#6c44a8"),
         linkLine = Rgb.of("#8a5fc9", .4f), linkLinePreview = Rgb.of("#8a5fc9", .38f), onAcc = Rgb.WHITE,
-        sel = Rgb.of("#8a5fc9", .26f), selEditor = Rgb.of("#8a5fc9", .26f),
+        sel = Rgb.of("#8a5fc9", .22f), selEditor = Rgb.of("#8a5fc9", .26f),
         scrimPalette = Rgb.of("#281e0f", .16f), scrimSettings = Rgb.of("#281e0f", .22f),
+        raised = Rgb.of("#fdfcf9"), ring = Rgb.of("#1e1405", .10f), shade = Rgb.of("#281c0a"),
     )
 
     /** The dark palette that the app had before themes. */
@@ -148,9 +164,10 @@ object Themes {
         hover = Rgb.of("#fff0d2", .05f), act = Rgb.of("#fff0d2", .08f), acc = Rgb.of("#b597e8"), soft = Rgb.of("#2f2839"),
         code = Rgb.of("#27241f"), err = Rgb.of("#e8907c"), button = Rgb.of("#7d52bd"), buttonHover = Rgb.of("#6c44a8"),
         linkLine = Rgb.of("#8a5fc9", .4f), linkLinePreview = Rgb.of("#8a5fc9", .38f), onAcc = Rgb.WHITE,
-        sel = Rgb.of("#8a5fc9", .26f), selEditor = Rgb.of("#8a5fc9", .26f),
+        sel = Rgb.of("#8a5fc9", .22f), selEditor = Rgb.of("#8a5fc9", .26f),
         // The faint scrim of the design does not show on this dark palette, so the app uses a deeper one.
-        scrimPalette = Rgb.BLACK.alpha(.45f), scrimSettings = Rgb.BLACK.alpha(.45f),
+        scrimPalette = Rgb.BLACK.alpha(.36f), scrimSettings = Rgb.BLACK.alpha(.42f),
+        raised = Rgb.of("#282622"), ring = Rgb.of("#fff0d2", .10f), shade = Rgb.BLACK,
     )
 
     fun def(id: String): ThemeDef? = list.find { it.id == id }
@@ -179,12 +196,24 @@ object Themes {
         return out
     }
 
+    // How far the dividers, the soft accent fill and the code fill stand from the background.
+    // These are the steps of Paper and Ink.
+    private fun lineTone(bg: Rgb, ink: Rgb, dark: Boolean) = bg.blend(ink, if (dark) 0.10f else 0.12f)
+    private fun softTone(bg: Rgb, acc: Rgb, dark: Boolean) = bg.blend(acc, if (dark) 0.14f else 0.11f)
+    private fun codeTone(bg: Rgb, ink: Rgb) = bg.blend(ink, 0.045f)
+
+    /** [c], moved until small text in it reads on both the page and the sidebar. */
+    private fun textTone(c: Rgb, bg: Rgb, side: Rgb, dark: Boolean) = readable(readable(c, bg, dark, TEXT), side, dark, TEXT)
+
+    /** The contrast that WCAG AA asks for small text. */
+    private const val TEXT = 4.5f
+
     /** A palette with another accent: links, tags, buttons, the selection and the soft fills. */
     fun withAccent(base: Pal, c: Rgb): Pal = base.copy(
-        acc = readable(c, base.bg, base.dark, 3f),
+        acc = readable(c, base.bg, base.dark, TEXT),
         button = c,
         buttonHover = c.mix(Rgb.BLACK, 0.14f),
-        soft = base.bg.mix(c, if (base.dark) 0.2f else 0.12f),
+        soft = softTone(base.bg, c, base.dark),
         linkLine = c.alpha(0.4f),
         linkLinePreview = c.alpha(0.38f),
         onAcc = if (Rgb.contrast(Rgb.WHITE, c) > Rgb.contrast(Rgb.BLACK, c)) Rgb.WHITE else Rgb.BLACK,
@@ -199,14 +228,19 @@ object Themes {
         val err = Rgb.of(t.colors[7])
         val dark = t.dark
         val hoverA = if (dark) 0.05f else 0.06f
+        val shade = if (dark) Rgb.BLACK else ink.blend(Rgb.BLACK, 0.4f)
         val base = Pal(
-            dark = dark, desk = side, bg = bg, side = side, ink = ink, ink2 = ink2, mute = mute, mark = mark,
-            line = bg.mix(ink, if (dark) 0.1f else 0.11f),
+            dark = dark, desk = side, bg = bg, side = side, ink = ink, ink2 = ink2,
+            mute = textTone(mute, bg, side, dark), mark = mark,
+            line = lineTone(bg, ink, dark),
             hover = ink.alpha(hoverA), act = ink.alpha(hoverA + 0.03f),
-            acc = acc, soft = bg, code = bg.mix(ink, 0.045f), err = err,
+            acc = acc, soft = bg, code = codeTone(bg, ink), err = readable(err, bg, dark, TEXT),
             button = acc, buttonHover = acc, linkLine = acc, linkLinePreview = acc, onAcc = Rgb.WHITE, sel = acc, selEditor = acc,
-            scrimPalette = if (dark) Rgb.BLACK.alpha(0.3f) else Rgb.of("#281e0f", 0.16f),
-            scrimSettings = if (dark) Rgb.BLACK.alpha(0.38f) else Rgb.of("#281e0f", 0.22f),
+            scrimPalette = shade.alpha(if (dark) 0.36f else 0.16f),
+            scrimSettings = shade.alpha(if (dark) 0.42f else 0.22f),
+            raised = if (dark) bg.blend(ink, 0.05f) else bg.blend(Rgb.WHITE, 0.65f),
+            ring = ink.alpha(0.11f),
+            shade = shade,
         )
         return withAccent(base, acc)
     }

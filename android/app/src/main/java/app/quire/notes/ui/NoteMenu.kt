@@ -123,6 +123,7 @@ internal fun NoteMenu(vm: QuireViewModel, path: String, onTab: Boolean, at: IntO
                         }
                     }
                 }
+                MenuLine()
                 MenuItem("Delete note", color = c.err) { asking = true }
             }
         }

@@ -10,7 +10,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.draganddrop.dragAndDropTarget
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -78,6 +77,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.RectangleShape
@@ -212,17 +212,28 @@ private fun EditorArea(vm: QuireViewModel, screenH: Dp) {
     }
     if (vm.focus && active != null) {
         val wc = remember(vm.editor.text) { Md.words(vm.editor.text) }
-        Box(Modifier.fillMaxSize().padding(bottom = 14.dp), contentAlignment = Alignment.BottomCenter) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+            BottomVeil(42.dp, 56.dp)
             Box(
                 Modifier
-                    .background(c.bg, RoundedCornerShape(6.dp))
+                    .padding(bottom = 10.dp)
                     .tap(RoundedCornerShape(6.dp)) { vm.leaveFocus() }
-                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
             ) {
-                Mono("${num(wc)} words · tap to leave focus", 11.5.sp, c.mute)
+                Mono("${num(wc)} ${if (wc == 1) "word" else "words"} · tap to leave focus", 11.5.sp, c.mute)
             }
         }
     }
+}
+
+/** The page colour at the bottom of the note. It rises over the text, so a hint in front of the text reads. */
+@Composable
+private fun BottomVeil(solid: Dp, fade: Dp) {
+    val bg = LocalQ.current.bg
+    val top = fade / (solid + fade)
+    // An ease in and out, in five steps. A straight ramp shows its two ends as edges.
+    val stops = listOf(0f to 0f, 0.25f to 0.14f, 0.5f to 0.5f, 0.75f to 0.86f, 1f to 1f).map { (t, a) -> t * top to bg.copy(alpha = a) }
+    Box(Modifier.fillMaxWidth().height(solid + fade).background(Brush.verticalGradient(*stops.toTypedArray(), 1f to bg)))
 }
 
 private fun num(n: Int): String = NumberFormat.getIntegerInstance().format(n)
@@ -453,7 +464,9 @@ private fun StatusBar(vm: QuireViewModel) {
     val selText = if (sel.end > sel.start) doc.substring(sel.start, minOf(sel.end, doc.length)) else ""
     val wc = remember(doc) { Md.words(doc) }
     val swc = if (selText.isNotEmpty()) Md.words(selText) else 0
-    val link = if (!preview) vm.caretLink() else null
+    // The text of a locked note is sealed, so it has no place and no words to show.
+    val locked = vm.active?.let { vm.noteLocked(it) } == true
+    val link = if (!preview && !locked) vm.caretLink() else null
     val hint = link?.let { (if (Md.resolve(vm.names, it.second) != null) "tap to open “" else "tap to create “") + it.second + "”" }
     Row(
         Modifier
@@ -465,17 +478,19 @@ private fun StatusBar(vm: QuireViewModel) {
         horizontalArrangement = Arrangement.spacedBy(18.dp),
     ) {
         Mono(
-            if (preview) "preview" else if (selText.isNotEmpty()) "${num(selText.length)} selected" else "Ln ${line + 1}, Col ${col + 1}",
+            if (locked) "locked" else if (preview) "preview" else if (selText.isNotEmpty()) "${num(selText.length)} selected" else "Ln ${line + 1}, Col ${col + 1}",
             11.5.sp, c.mute, maxLines = 1,
         )
         when {
             hint != null -> Txt(hint, 11.5.sp, c.acc, Modifier.weight(1f), family = QFonts.plex, maxLines = 1)
             else -> Spacer(Modifier.weight(1f))
         }
-        Mono(
-            if (selText.isNotEmpty()) "${num(swc)} of ${num(wc)} words" else "${num(wc)} ${if (wc == 1) "word" else "words"}",
-            11.5.sp, c.mute, maxLines = 1,
-        )
+        if (!locked) {
+            Mono(
+                if (selText.isNotEmpty()) "${num(swc)} of ${num(wc)} words" else "${num(wc)} ${if (wc == 1) "word" else "words"}",
+                11.5.sp, c.mute, maxLines = 1,
+            )
+        }
         val sync = vm.syncLabel()
         if (sync != null) {
             // The phone has no room for both, so the sync state takes the place of the reading time.
@@ -488,7 +503,7 @@ private fun StatusBar(vm: QuireViewModel) {
                 Box(Modifier.size(6.dp).background(if (failed) c.err else if (busy) c.acc else c.mark, CircleShape))
                 Mono(label, 11.5.sp, if (failed) c.err else c.mute, maxLines = 1)
             }
-        } else if (hint == null) {
+        } else if (hint == null && wc > 0 && !locked) {
             Mono("${max(1, (wc / 230f).roundToInt())} min read", 11.5.sp, c.mute, maxLines = 1)
         }
     }
@@ -547,11 +562,10 @@ private fun OutlineSheet(vm: QuireViewModel) {
         onDismissRequest = { vm.outlineOpen = false },
         sheetState = sheet,
         shape = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp),
-        containerColor = c.bg,
+        containerColor = c.raised,
         contentColor = c.ink,
         scrimColor = c.scrim,
         tonalElevation = 0.dp,
-        modifier = Modifier.border(1.dp, c.line, RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)),
         dragHandle = {
             Box(Modifier.padding(top = 10.dp, bottom = 6.dp).size(36.dp, 4.dp).background(c.mark, CircleShape))
         },

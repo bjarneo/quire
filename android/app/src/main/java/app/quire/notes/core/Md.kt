@@ -166,6 +166,31 @@ object Md {
         )
     }
 
+    /**
+     * The words around the match from [a] until [b] of a line: about 28 characters before it and 90
+     * after it. A cut falls between two words, and "…" stands for the text that is left out.
+     */
+    fun excerpt(ln: String, a: Int, b: Int): Triple<String, String, String> {
+        val s = a.coerceIn(0, ln.length)
+        val e = b.coerceIn(s, ln.length)
+        var from = maxOf(0, s - 28)
+        if (from > 0) {
+            val gap = (from until s).firstOrNull { ln[it].isWhitespace() }
+            // Never between the two halves of an emoji.
+            from = gap ?: if (ln[from].isLowSurrogate()) from + 1 else from
+        }
+        var to = minOf(ln.length, e + 90)
+        if (to < ln.length) {
+            val gap = (e until to).lastOrNull { ln[it].isWhitespace() }
+            to = gap ?: if (ln[to].isLowSurrogate()) to - 1 else to
+        }
+        return Triple(
+            (if (from > 0) "…" else "") + ln.substring(from, s).trimStart(),
+            ln.substring(s, e),
+            if (to < ln.length) ln.substring(e, to).trimEnd() + "…" else ln.substring(e),
+        )
+    }
+
     // Backlinks.
     val wikiRe = Regex("""\[\[([^\]\n]+)\]\]""")
 

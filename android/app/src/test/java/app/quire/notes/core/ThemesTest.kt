@@ -20,11 +20,37 @@ class ThemesTest {
         for (t in Themes.list) {
             val p = Themes.themePal(t.id, t.dark)
             assertEquals(t.id, t.dark, p.dark)
-            // WCAG AA asks for 4.5 for body text. Muted text is for labels and hints.
-            assertTrue("${t.id} ink ${contrast(p.ink, p.bg)}", contrast(p.ink, p.bg) >= 4.5f)
-            assertTrue("${t.id} ink2 ${contrast(p.ink2, p.bg)}", contrast(p.ink2, p.bg) >= 4.5f)
-            assertTrue("${t.id} mute ${contrast(p.mute, p.bg)}", contrast(p.mute, p.bg) >= 3.0f)
-            assertTrue("${t.id} accent ${contrast(p.acc, p.bg)}", contrast(p.acc, p.bg) >= 3.0f)
+            // WCAG AA asks 4.5 for small text: the ink, the labels, the links and the errors.
+            for ((what, c) in listOf("ink" to p.ink, "ink2" to p.ink2, "mute" to p.mute, "accent" to p.acc, "error" to p.err)) {
+                assertTrue("${t.id} $what ${contrast(c, p.bg)}", contrast(c, p.bg) >= 4.5f)
+            }
+        }
+    }
+
+    /**
+     * Every tone of every theme is the tone of the desktop app. The desktop test
+     * `the_android_app_has_the_same_tones` writes the file. The last bit of a channel can differ.
+     */
+    @Test
+    fun theTonesAreTheTonesOfTheDesktop() {
+        val lines = javaClass.getResource("/tones.txt")!!.readText().trim().lines()
+        val names = lines.first().split(" ").drop(1)
+        assertEquals(Themes.list.size + 2, lines.size - 1)
+        for (line in lines.drop(1)) {
+            val parts = line.split(" ")
+            val (id, accent) = parts[0].substringBefore("#") to parts[0].substringAfter("#", "")
+            val p = Themes.themed(id, Themes.def(id)!!.dark, accent)
+            val mine = listOf(
+                p.bg, p.side, p.ink, p.ink2, p.mute, p.mark, p.line, p.hover, p.act, p.acc, p.soft, p.code, p.err, p.button,
+                p.buttonHover, p.linkLine, p.onAcc, p.sel, p.selEditor, p.scrimPalette, p.scrimSettings, p.raised, p.ring, p.shade,
+            )
+            assertEquals(names.size, mine.size)
+            for (i in names.indices) {
+                val want = parts[i + 1].toLong(16).toInt()
+                val got = mine[i].argb()
+                val far = listOf(24, 16, 8, 0).maxOf { kotlin.math.abs((want ushr it and 0xff) - (got ushr it and 0xff)) }
+                assertTrue("${parts[0]} ${names[i]}: ${String.format("%08x", got)} is not ${parts[i + 1]}", far <= 1)
+            }
         }
     }
 
@@ -52,36 +78,37 @@ class ThemesTest {
         val bg = Rgb.of(t.colors[0])
         val ink = Rgb.of(t.colors[2])
         val acc = Rgb.of(t.colors[6])
-        assertEquals(bg.mix(ink, 0.1f), p.line)
-        assertEquals(bg.mix(ink, 0.045f), p.code)
+        assertEquals(bg.blend(ink, 0.1f), p.line)
+        assertEquals(bg.blend(ink, 0.045f), p.code)
         assertEquals(ink.alpha(0.05f), p.hover)
         assertEquals(ink.alpha(0.08f), p.act)
         assertEquals(acc, p.button)
         assertEquals(acc.mix(Rgb.BLACK, 0.14f), p.buttonHover)
-        assertEquals(bg.mix(acc, 0.2f), p.soft)
+        assertEquals(bg.blend(acc, 0.14f), p.soft)
         assertEquals(acc.alpha(0.4f), p.linkLine)
         assertEquals(acc.alpha(0.22f), p.sel)
         assertEquals(acc.alpha(0.26f), p.selEditor)
-        assertEquals(Rgb.BLACK.alpha(0.38f), p.scrimSettings)
+        assertEquals(Rgb.BLACK.alpha(0.42f), p.scrimSettings)
+        assertEquals(bg.blend(ink, 0.05f), p.raised)
         // Black reads better than white on the light blue of Nord.
         assertEquals(Rgb.BLACK, p.onAcc)
         val light = Themes.themePal("solarized-light", false)
         val lb = Rgb.of("#fdf6e3")
-        assertEquals(lb.mix(Rgb.of("#073642"), 0.11f), light.line)
-        assertEquals(lb.mix(Rgb.of("#268bd2"), 0.12f), light.soft)
-        assertEquals(Rgb.of("#281e0f", 0.22f), light.scrimSettings)
+        assertEquals(lb.blend(Rgb.of("#073642"), 0.12f), light.line)
+        assertEquals(lb.blend(Rgb.of("#268bd2"), 0.11f), light.soft)
+        assertEquals(0.22f, light.scrimSettings.a)
     }
 
     @Test
     fun aDarkAccentGetsLighterOnADarkTheme() {
         val p = Themes.themed("ink", true, "#3a1f6e")
-        assertTrue(contrast(p.acc, p.bg) >= 3.0f)
+        assertTrue(contrast(p.acc, p.bg) >= 4.5f)
         assertTrue("the text accent moved toward white", p.acc.luminance() > Rgb.of("#3a1f6e").luminance())
         assertEquals("#3a1f6e", hex(p.button))
         assertEquals(Rgb.WHITE, p.onAcc)
         // A light accent on Paper gets darker for text, and the button keeps the raw colour.
         val q = Themes.themed("paper", false, "#ffd75e")
-        assertTrue(contrast(q.acc, q.bg) >= 3.0f)
+        assertTrue(contrast(q.acc, q.bg) >= 4.5f)
         assertEquals("#ffd75e", hex(q.button))
         assertEquals(Rgb.BLACK, q.onAcc)
         // No accent gives the theme as it is.

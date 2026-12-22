@@ -40,7 +40,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -208,7 +207,8 @@ fun Sidebar(vm: QuireViewModel) {
             }
             if (vm.vaultMenu) VaultMenu(vm)
         }
-        Row(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 10.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+        // Every box of the drawer starts at 8 dp and every text at 18 dp.
+        Row(Modifier.padding(start = 8.dp, end = 8.dp, bottom = 10.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
             listOf(Panel.Files to "files", Panel.Search to "search", Panel.Tags to "tags").forEach { (p, label) ->
                 val on = vm.leftPanel == p
                 Box(
@@ -249,9 +249,7 @@ fun Sidebar(vm: QuireViewModel) {
             Box(
                 Modifier
                     .offset { IntOffset((drag.pos.x - origin.x).toInt() + 12, (drag.pos.y - origin.y).toInt() - lift) }
-                    .shadow(10.dp, RoundedCornerShape(7.dp), ambientColor = Shadow, spotColor = Shadow)
-                    .background(c.bg, RoundedCornerShape(7.dp))
-                    .border(1.dp, c.line, RoundedCornerShape(7.dp))
+                    .floating(RoundedCornerShape(7.dp), 10.dp)
                     .padding(horizontal = 10.dp, vertical = 6.dp)
             ) {
                 Txt(Md.base(dp), 13.sp, c.ink, weight = FontWeight.W500, maxLines = 1)
@@ -288,9 +286,7 @@ private fun VaultMenu(vm: QuireViewModel) {
             Modifier
                 .padding(start = 2.dp)
                 .width(240.dp)
-                .shadow(14.dp, RoundedCornerShape(9.dp), ambientColor = Shadow, spotColor = Shadow)
-                .background(c.bg, RoundedCornerShape(9.dp))
-                .border(1.dp, c.line, RoundedCornerShape(9.dp))
+                .floating(RoundedCornerShape(9.dp))
                 .padding(5.dp)
         ) {
             Mono(v.path, 11.sp, c.mute, Modifier.padding(start = 10.dp, end = 10.dp, top = 7.dp, bottom = 8.dp), lineHeight = 16.sp)
@@ -323,7 +319,7 @@ private fun FilesPanel(vm: QuireViewModel, drag: DragState) {
     var noteMenu by remember { mutableStateOf<String?>(null) }
     var folderMenu by remember { mutableStateOf<String?>(null) }
     if (rows.isEmpty()) {
-        Txt("No notes yet.", 13.sp, c.mute, Modifier.padding(horizontal = 22.dp, vertical = 6.dp))
+        Txt("No notes yet.", 13.sp, c.mute, Modifier.padding(horizontal = 18.dp, vertical = 6.dp))
         return
     }
     LazyColumn(Modifier.fillMaxSize()) {
@@ -384,7 +380,8 @@ private fun FolderRow(vm: QuireViewModel, r: TreeRow, drag: DragState, menu: Boo
                         close()
                         vm.startNewFolder(r.path)
                     }
-                    MenuItem("Delete folder") {
+                    MenuLine()
+                    MenuItem("Delete folder", color = c.err) {
                         // A folder without notes goes at once. A folder with notes asks first.
                         if (vm.notesIn(r.path) == 0) {
                             close()
@@ -563,9 +560,7 @@ internal fun RowMenu(onDismiss: () -> Unit, at: IntOffset? = null, content: @Com
         Column(
             Modifier
                 .width(220.dp)
-                .shadow(14.dp, RoundedCornerShape(9.dp), ambientColor = Shadow, spotColor = Shadow)
-                .background(c.bg, RoundedCornerShape(9.dp))
-                .border(1.dp, c.line, RoundedCornerShape(9.dp))
+                .floating(RoundedCornerShape(9.dp))
                 .padding(5.dp),
             content = content,
         )
@@ -597,7 +592,7 @@ private fun SearchPanel(vm: QuireViewModel) {
     }
     LazyColumn(Modifier.fillMaxSize()) {
         item {
-            Column(Modifier.padding(horizontal = 12.dp)) {
+            Column(Modifier.padding(horizontal = 8.dp)) {
                 Row(
                     Modifier
                         .fillMaxWidth()
@@ -631,7 +626,7 @@ private fun SearchPanel(vm: QuireViewModel) {
                         }
                     }
                 }
-                Mono(summary, 11.sp, c.mute, Modifier.padding(start = 2.dp, end = 2.dp, top = 10.dp, bottom = 4.dp))
+                Mono(summary, 11.sp, c.mute, Modifier.padding(start = 10.dp, end = 10.dp, top = 10.dp, bottom = 4.dp))
             }
         }
         items(results, key = { it.path }) { r ->
@@ -645,7 +640,7 @@ private fun SearchPanel(vm: QuireViewModel) {
                             if (first != null) vm.openFile(r.path, app.quire.notes.state.OpenSel(first.pos, first.pos + q.length, first.li, forceSource = true, hit = true))
                             else vm.openFile(r.path)
                         }
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -654,12 +649,11 @@ private fun SearchPanel(vm: QuireViewModel) {
                     if (r.hits.isNotEmpty()) Mono(r.hits.size.toString(), 11.sp, c.mute)
                 }
                 r.hits.take(4).forEach { ht ->
-                    val a0 = maxOf(0, ht.i - 28)
-                    val b0 = minOf(ht.ln.length, ht.i + q.length)
+                    val (pre, match, post) = Md.excerpt(ht.ln, ht.i, ht.i + q.length)
                     val text = buildAnnotatedString {
-                        append((if (a0 > 0) "…" else "") + ht.ln.substring(a0, ht.i).trimStart())
-                        withStyle(SpanStyle(background = c.soft, color = c.ink)) { append(ht.ln.substring(ht.i, b0)) }
-                        append(ht.ln.substring(b0, minOf(ht.ln.length, b0 + 90)))
+                        append(pre)
+                        withStyle(SpanStyle(background = c.soft, color = c.ink)) { append(match) }
+                        append(post)
                     }
                     Box(
                         Modifier
@@ -668,7 +662,7 @@ private fun SearchPanel(vm: QuireViewModel) {
                             .tap(RoundedCornerShape(6.dp)) {
                                 vm.openFile(r.path, app.quire.notes.state.OpenSel(ht.pos, ht.pos + q.length, ht.li, forceSource = true, hit = true))
                             }
-                            .padding(horizontal = 12.dp, vertical = 5.dp)
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
                     ) {
                         BasicText(
                             text,
@@ -677,7 +671,7 @@ private fun SearchPanel(vm: QuireViewModel) {
                         )
                     }
                 }
-                if (r.hits.size > 4) Mono("+ ${r.hits.size - 4} more", 11.sp, c.mute, Modifier.padding(horizontal = 20.dp, vertical = 2.dp))
+                if (r.hits.size > 4) Mono("+ ${r.hits.size - 4} more", 11.sp, c.mute, Modifier.padding(horizontal = 18.dp, vertical = 4.dp))
             }
         }
         item { Spacer(Modifier.height(12.dp)) }
@@ -689,7 +683,7 @@ private fun TagsPanel(vm: QuireViewModel) {
     val c = LocalQ.current
     val tags = remember(vm.files) { Md.tags(vm.files) }
     if (tags.isEmpty()) {
-        Txt("No tags yet. Write #something in a note.", 13.sp, c.mute, Modifier.padding(horizontal = 22.dp, vertical = 6.dp))
+        Txt("No tags yet. Write #something in a note.", 13.sp, c.mute, Modifier.padding(horizontal = 18.dp, vertical = 6.dp), lineHeight = 19.sp)
         return
     }
     LazyColumn(Modifier.fillMaxSize()) {

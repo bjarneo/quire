@@ -54,6 +54,7 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Constraints
@@ -265,8 +266,22 @@ private fun BlockView(
         is BImage -> Column(verticalArrangement = Arrangement.spacedBy(em(0.6f))) {
             b.images.forEach { img -> Picture(vm, img, c, root.fontSize, em) }
         }
-        is BList -> Column(verticalArrangement = Arrangement.spacedBy(em(0.25f))) {
-            b.items.forEach { item -> ListRow(item, root, mono, c, vm, em) { s -> remember(s, c, names) { rich(s) } } }
+        is BList -> {
+            // Every level has one column for its markers, as wide as its widest number. So the
+            // texts of bullets, tasks and numbers line up.
+            val m = rememberTextMeasurer()
+            val d = LocalDensity.current
+            val columns = remember(b, root.fontSize, mono, d) {
+                val widths = HashMap<Int, Dp>()
+                for (item in b.items) {
+                    val w = if (item.numbered) with(d) { m.measure(item.mk, numberStyle(root, mono)).size.width.toDp() } else 0.dp
+                    widths[item.ind / 2] = maxOf(widths[item.ind / 2] ?: em(1f), w)
+                }
+                widths
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(em(0.25f))) {
+                b.items.forEach { item -> ListRow(item, columns.getValue(item.ind / 2), root, mono, c, vm, em) { s -> remember(s, c, names) { rich(s) } } }
+            }
         }
         is BTable -> TableView(b, root, c, em, remember(b, c, names) { (listOf(b.head) + b.rows).map { r -> r.map { rich(it) } } })
     }
@@ -365,9 +380,15 @@ private fun TableView(b: BTable, root: TextStyle, c: QColors, em: (Float) -> Dp,
     }
 }
 
+private val LItem.numbered get() = !task && mk.any { it.isDigit() }
+
+private fun numberStyle(root: TextStyle, mono: androidx.compose.ui.text.font.FontFamily) = TextStyle(fontFamily = mono, fontSize = root.fontSize * 0.78f)
+
+/** One list item: its marker in a [column] that the whole level shares, and its text. */
 @Composable
 private fun ListRow(
     item: LItem,
+    column: Dp,
     root: TextStyle,
     mono: androidx.compose.ui.text.font.FontFamily,
     c: QColors,
@@ -381,18 +402,18 @@ private fun ListRow(
             item.task -> {
                 val tenth = with(density) { em(0.1f).roundToPx() }
                 val vpad = 4.dp
+                val box = em(0.85f)
                 Box(
                     Modifier
                         .alignBy { m -> m.measuredHeight - tenth - with(density) { vpad.roundToPx() } }
                         .tap(onClick = { vm.toggleTask(item.line) }, pressed = Color.Transparent)
-                        .padding(top = vpad, bottom = vpad, end = em(0.65f))
+                        .padding(top = vpad, bottom = vpad, end = em(0.65f) + column - box)
                 ) {
-                    val box = em(0.85f)
                     Box(
                         Modifier
                             .size(box)
                             .then(
-                                if (item.done) Modifier.background(c.acc, RoundedCornerShape(3.dp))
+                                if (item.done) Modifier.background(c.button, RoundedCornerShape(3.dp))
                                 else Modifier.border(1.5.dp, c.mark, RoundedCornerShape(3.dp))
                             ),
                         contentAlignment = Alignment.Center,
@@ -401,11 +422,11 @@ private fun ListRow(
                     }
                 }
             }
-            item.mk.any { ch -> ch.isDigit() } -> Box(Modifier.alignByBaseline().padding(end = em(0.65f))) {
-                BasicText(item.mk, Modifier.widthIn(min = em(1.3f)), style = TextStyle(fontFamily = mono, fontSize = root.fontSize * 0.78f, color = c.mute))
+            item.numbered -> Box(Modifier.alignByBaseline().padding(end = em(0.65f))) {
+                BasicText(item.mk, Modifier.width(column), style = numberStyle(root, mono).copy(color = c.mute, textAlign = TextAlign.End), softWrap = false)
             }
             else -> Box(Modifier.alignByBaseline().padding(end = em(0.65f))) {
-                BasicText("•", Modifier.width(em(1f)), style = root.copy(color = c.acc, textAlign = androidx.compose.ui.text.style.TextAlign.Center))
+                BasicText("•", Modifier.width(column), style = root.copy(color = c.acc, textAlign = TextAlign.Center))
             }
         }
         val st = if (item.done) root.copy(color = c.mute, textDecoration = androidx.compose.ui.text.style.TextDecoration.LineThrough) else root

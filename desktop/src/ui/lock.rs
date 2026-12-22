@@ -3,7 +3,7 @@
 use rune::{El, TextEdit, Tx, col, el, icon, row, text_input};
 
 use super::V;
-use super::widgets::{LOCK, label, outline_button, primary_button};
+use super::widgets::{LOCK, dialog_motion, field_box, floating, label, outline_button, primary_button};
 use crate::app::App;
 use crate::theme::{self, mono, sans};
 
@@ -11,15 +11,7 @@ use crate::theme::{self, mono, sans};
 fn password(v: V, key: &'static str, ph: &'static str, bad: bool, submit: fn(&mut App, &mut Tx)) -> El {
     let p = v.p;
     let edit = v.s.fields.get(key).cloned().unwrap_or_else(|| TextEdit::new("")).secure();
-    row()
-        .key(format!("box-{key}"))
-        .w_full()
-        .h(32.0)
-        .center_y()
-        .radius(7.0)
-        .fill(p.bg)
-        .border(1.0, if bad { p.err } else { p.line })
-        .border_layout()
+    field_box(p, format!("box-{key}"), bad)
         .clip_rounded(7.0)
         .child(
             text_input(&edit, mono(12.5, 400.0))
@@ -29,7 +21,7 @@ fn password(v: V, key: &'static str, ph: &'static str, bad: bool, submit: fn(&mu
                 .min_w(0.0)
                 .px(10.0)
                 .color(p.ink)
-                .placeholder(ph, theme::hex("#9a9184"))
+                .placeholder(ph, p.mute)
                 .caret(p.ink, p.sel)
                 .label(ph)
                 .on_edit(move |s: &mut App| s.field(key, String::new))
@@ -73,15 +65,13 @@ pub fn dialog(v: V) -> El {
     let field = |key: &'static str, title: &str, ph: &'static str| {
         col().w_full().gap(6.0).child(label(title, sans(12.5, 500.0), p.ink2)).child(password(v, key, ph, err.is_some(), |s, tx| s.lock_note(tx)))
     };
-    let mut panel = col()
+    let mut panel = floating(p, col(), theme::settings_shadows(p))
         .key("lock-dialog")
         .w(400.0)
         .padding(24.0)
         .gap(16.0)
         .radius(12.0)
-        .fill(p.bg)
-        .box_shadow(theme::settings_shadows()[0])
-        .box_shadow(theme::settings_shadows()[1])
+        .transition(dialog_motion())
         .role("dialog")
         .label("Lock this note")
         .modal(true, |s: &mut App| s.lock_dialog = None)

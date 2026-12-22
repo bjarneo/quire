@@ -181,7 +181,9 @@ object Highlighter {
             val x = Ctx(b, decos, c, a, off, names)
             val isF = fenceLine.containsMatchIn(ln)
             if (isF || fence) {
-                decos.add(Deco(off, off + ln.length, c.code.dim(a), DecoKind.LineBg))
+                // A fence that opens starts the block. A fence that closes, or the end of the note, ends it.
+                val ends = (isF && fence) || i == lines.lastIndex
+                decos.add(Deco(off, off + ln.length, c.code.dim(a), DecoKind.LineBg, first = isF && !fence, last = ends))
                 x.sp(0, ln.length, SpanStyle(color = if (isF) c.mark else c.ink2))
                 if (isF) fence = !fence
             } else {

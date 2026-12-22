@@ -46,6 +46,10 @@ data class QColors(
     val selEditor: Color,
     /** The scrim behind the drawer and the sheets. */
     val scrim: Color,
+    /** The fill, the hairline and the shadow tint of a surface that floats over the screen. */
+    val raised: Color,
+    val ring: Color,
+    val shade: Color,
 ) {
     companion object {
         fun of(p: Pal): QColors {
@@ -55,7 +59,8 @@ data class QColors(
                 mark = c(p.mark), line = c(p.line), hover = c(p.hover), act = c(p.act), acc = c(p.acc), soft = c(p.soft),
                 code = c(p.code), err = c(p.err), dark = p.dark, button = c(p.button), buttonPressed = c(p.buttonHover),
                 onAcc = c(p.onAcc), linkLine = c(p.linkLine), linkLinePreview = c(p.linkLinePreview), sel = c(p.sel),
-                selEditor = c(p.selEditor), scrim = c(p.scrimSettings),
+                selEditor = c(p.selEditor), scrim = c(p.scrimSettings), raised = c(p.raised), ring = c(p.ring),
+                shade = c(p.shade),
             )
         }
     }
@@ -66,8 +71,6 @@ val LightQ = QColors.of(Themes.PAPER)
 val DarkQ = QColors.of(Themes.INK)
 
 val LocalQ = staticCompositionLocalOf { LightQ }
-
-val Shadow = Color(40, 28, 10)
 
 object QFonts {
     @OptIn(ExperimentalTextApi::class)

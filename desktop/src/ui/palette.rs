@@ -3,7 +3,8 @@
 use rune::{Color, El, Key, KeyEvent, ScrollSpec, Span, Tx, col, el, rich, row, text_input};
 
 use super::V;
-use super::widgets::label;
+use super::scroll_bar::scroll_list;
+use super::widgets::{dialog_motion, floating, label};
 use crate::app::{App, PalMode};
 use crate::commands::{self, pal_data};
 use crate::keys::k;
@@ -34,7 +35,7 @@ pub fn palette(v: V) -> El {
                 .grow(1.0)
                 .min_w(0.0)
                 .color(p.ink)
-                .placeholder(if cmds { "Type a command…" } else { "Find a note by name…" }, theme::hex("#9a9184"))
+                .placeholder(if cmds { "Type a command…" } else { "Find a note by name…" }, p.mute)
                 .caret(p.ink, p.sel)
                 .on_edit(|s: &mut App| &mut s.palette.get_or_insert_with(|| crate::app::Palette { mode: PalMode::Files, q: rune::TextEdit::new(""), idx: 0 }).q)
                 .on_input_change(|s: &mut App, _| {
@@ -84,7 +85,10 @@ pub fn palette(v: V) -> El {
     if d.items.is_empty() {
         list = list.child(label("Nothing matches.", sans(13.0, 400.0), p.mute).py(14.0).px(12.0));
     }
-    let scroller = col().key("pal-scroll").w_full().max_h(392.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(list);
+    // The list leaves room for the input and the key hints in a low window.
+    let top = (v.vh * 0.11).round();
+    let max_h = (v.vh - top - 53.0 - 35.0 - 20.0).clamp(80.0, 392.0);
+    let scroller = scroll_list(v, "pal-scroll", max_h, col().scroll(ScrollSpec { stick_bottom: false }).scroll_edge_fade(22.0).scroll_margin(10.0).child(list));
 
     let foot_style = mono(11.0, 400.0);
     let foot = row()
@@ -103,8 +107,7 @@ pub fn palette(v: V) -> El {
         .child(el().grow(1.0))
         .child(label(if cmds { format!("{} for notes", k(&["Mod", "O"])) } else { "type > for commands".into() }, foot_style, p.mute));
 
-    let [a, b] = theme::palette_shadows();
-    let panel = el().key("palette-frame").w_full().max_w(600.0).radius(12.0).fill(p.bg).box_shadow(a).box_shadow(b).child(
+    let panel = floating(p, el(), theme::palette_shadows(p)).key("palette-frame").w_full().max_w(600.0).radius(12.0).transition(dialog_motion()).child(
         col()
             .key("palette")
             .w_full()
@@ -123,7 +126,7 @@ pub fn palette(v: V) -> El {
         .paint_order(50)
         .fill(p.scrim_palette)
         .items_center()
-        .pt((v.vh * 0.11).round())
+        .pt(top)
         .px(20.0)
         .pb(20.0)
         .child(panel)

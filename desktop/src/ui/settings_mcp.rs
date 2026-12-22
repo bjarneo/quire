@@ -4,9 +4,9 @@
 use rune::{El, col, el, icon, row, text};
 
 use super::V;
-use super::settings::{block, row_};
+use super::settings::{block, row_, row_wide};
 use super::settings_sync::text_box;
-use super::widgets::{CHECK, label, outline_button, seg, settings_seg, settings_seg_mono, switch};
+use super::widgets::{CHECK, choice, label, outline_button, seg, settings_seg, settings_seg_mono, switch};
 use crate::app::App;
 use crate::store::{MCP_TOOLS, new_token};
 use crate::theme::{mono, sans};
@@ -47,7 +47,7 @@ pub fn mcp(v: V) -> El {
     }
     let http = m.transport == "http";
     let tr = |id: &'static str, l: &str| seg(l, m.transport == id, move |s, _| s.settings_mut().mcp.transport = id.into());
-    c = c.child(row_(
+    c = c.child(row_wide(
         v,
         "transport",
         "Transport",
@@ -106,7 +106,7 @@ pub fn mcp(v: V) -> El {
         c = c.child(grid);
     }
     let access = |id: &'static str, l: &str| seg(l, (if m.access == "write" { "write" } else { "read" }) == id, move |s, _| s.settings_mut().mcp.access = id.into());
-    c = c.child(row_(v, "access", "Access", Some("Read only turns off every tool that changes files."), settings_seg(p, "access-seg", vec![access("read", "Read only"), access("write", "Read & write")])));
+    c = c.child(row_wide(v, "access", "Access", Some("Read only turns off every tool that changes files."), settings_seg(p, "access-seg", vec![access("read", "Read only"), access("write", "Read & write")])));
 
     let ro = m.access != "write";
     let mut tools = col().key("tools").w_full().mt(8.0);
@@ -126,7 +126,11 @@ pub fn mcp(v: V) -> El {
             .w_full()
             .gap(12.0)
             .py(7.0)
+            .px(8.0)
+            .mx(-8.0)
+            .radius(6.0)
             .center_y()
+            .hover(if avail { p.hover } else { rune::Color::TRANSPARENT })
             .opacity(if avail { 1.0 } else { 0.45 })
             .role("checkbox")
             .checked(on)
@@ -153,33 +157,19 @@ pub fn mcp(v: V) -> El {
     list.extend(s.folder_list().into_iter().map(|f| (f.clone(), format!("{f}/"))));
     for (i, (val, lbl)) in list.into_iter().enumerate() {
         let on = !hidden.contains(&val);
-        folders = folders.child(
-            row()
-                .key(format!("mf-{i}"))
-                .h(28.0)
-                .px(10.0)
-                .center()
-                .radius(7.0)
-                .border(1.0, if on { p.acc } else { p.line })
-                .border_layout()
-                .role("checkbox")
-                .checked(on)
-                .on_press(move |s: &mut App| {
-                    let h = &mut s.settings_mut().mcp.hidden;
-                    if let Some(k) = h.iter().position(|x| *x == val) {
-                        h.remove(k);
-                    } else {
-                        h.push(val.clone());
-                    }
-                })
-                .child({
-                    let mut t = rune::rich(lbl.clone(), Vec::new()).font(mono(12.0, 400.0)).color(if on { p.acc } else { p.mute });
-                    if !on {
-                        t = t.strike(0, lbl.len(), Some(p.mute));
-                    }
-                    t
-                }),
-        );
+        let mut chip = choice(p, format!("mf-{i}"), &lbl, on).role("checkbox").on_press(move |s: &mut App| {
+            let h = &mut s.settings_mut().mcp.hidden;
+            if let Some(k) = h.iter().position(|x| *x == val) {
+                h.remove(k);
+            } else {
+                h.push(val.clone());
+            }
+        });
+        if !on {
+            // A line through the name of a folder that apps do not see.
+            chip = chip.child(el().key("off").pin(Some(9.0), Some(13.0), Some(9.0), None).h(1.0).fill(p.mute));
+        }
+        folders = folders.child(chip);
     }
     c = c.child(block(v, "visible", "Folders apps can see", Some("Hidden folders don't show up in listings or search results.")).child(folders));
     if !ro {

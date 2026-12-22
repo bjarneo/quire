@@ -59,7 +59,6 @@ import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.layout.layout
 import app.quire.notes.data.VaultRef
 import app.quire.notes.state.QuireViewModel
@@ -103,14 +102,14 @@ fun WelcomeScreen(vm: QuireViewModel) {
             val creating = vm.creating
             if (creating == null) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Card("Create a new folder", "Start an empty notebook on this phone.") { vm.creating = "" }
-                    Card("Open a folder…", "Use any folder of .md files you already have.") { pick.launch(null) }
+                    Card(QIcons.FOLDER_PLUS, "Create a new folder", "Start an empty notebook on this phone.") { vm.creating = "" }
+                    Card(QIcons.FOLDER_OPEN, "Open a folder…", "Use any folder of .md files you already have.") { pick.launch(null) }
                 }
             } else {
                 CreateCard(vm, creating)
             }
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Label("recent", Modifier.padding(bottom = 8.dp))
+                if (vm.vaults.isNotEmpty()) Label("recent", Modifier.padding(bottom = 8.dp))
                 vm.vaults.forEach { RecentRow(vm, it) }
             }
         }
@@ -119,7 +118,7 @@ fun WelcomeScreen(vm: QuireViewModel) {
 }
 
 @Composable
-private fun Card(title: String, desc: String, onClick: () -> Unit) {
+private fun Card(glyph: String, title: String, desc: String, onClick: () -> Unit) {
     val c = LocalQ.current
     val src = remember { MutableInteractionSource() }
     val pressed by src.collectIsPressedAsState()
@@ -127,12 +126,13 @@ private fun Card(title: String, desc: String, onClick: () -> Unit) {
         Modifier
             .fillMaxWidth()
             .border(1.dp, if (pressed) c.mark else c.line, RoundedCornerShape(10.dp))
-            .background(c.bg, RoundedCornerShape(10.dp))
+            .background(if (pressed) c.hover else c.bg, RoundedCornerShape(10.dp))
             .combinedClickable(interactionSource = src, indication = null, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
+        QIcon(glyph, 16f, 20.dp, 1.25f, if (pressed) c.acc else c.mute)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Txt(title, 14.5.sp, c.ink, weight = FontWeight.W500)
             Txt(desc, 12.5.sp, c.mute)
@@ -215,9 +215,7 @@ private fun RecentRow(vm: QuireViewModel, v: VaultRef) {
                     Modifier
                         .padding(start = 10.dp, top = 40.dp)
                         .widthIn(min = 200.dp)
-                        .shadow(14.dp, RoundedCornerShape(9.dp), ambientColor = Shadow, spotColor = Shadow)
-                        .background(c.bg, RoundedCornerShape(9.dp))
-                        .border(1.dp, c.line, RoundedCornerShape(9.dp))
+                        .floating(RoundedCornerShape(9.dp))
                         .padding(5.dp)
                 ) {
                     Mono(v.path, 11.sp, c.mute, Modifier.padding(start = 10.dp, end = 10.dp, top = 7.dp, bottom = 8.dp), lineHeight = 16.sp)
@@ -266,7 +264,13 @@ fun QuireMark(size: Dp, dark: Boolean, modifier: Modifier = Modifier) {
 private fun Lockup() {
     val c = LocalQ.current
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-        QuireMark(48.dp, c.dark)
+        // The mark stands in from the edge of its box by 16 of 100. The left edge of its front
+        // sheet lines up with the text under it.
+        QuireMark(48.dp, c.dark, Modifier.layout { m, k ->
+            val p = m.measure(k)
+            val inset = (p.width * 0.16f).toInt()
+            layout(p.width - inset, p.height) { p.place(-inset, 0) }
+        })
         BasicText(
             "quire",
             style = TextStyle(

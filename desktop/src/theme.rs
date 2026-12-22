@@ -88,6 +88,24 @@ pub struct Pal {
     pub sel_editor: Color,
     pub scrim_palette: Color,
     pub scrim_settings: Color,
+    /// The fill of a surface that floats over the window: menus, dialogs, the toolbar.
+    pub raised: Color,
+    /// The hairline around a floating surface.
+    pub ring: Color,
+    /// The tint of the shadow under a floating surface.
+    pub shade: Color,
+}
+
+impl Pal {
+    /// A primary button while a press holds it.
+    pub fn button_press(&self) -> Color {
+        self.button_hover.mix(Color::BLACK, 0.14)
+    }
+
+    /// The sidebar with the hover fill on it, as one solid colour.
+    pub fn side_hover(&self) -> Color {
+        blend(self.side, self.hover.alpha(1.0), self.hover.a)
+    }
 }
 
 pub fn pal(dark: bool) -> &'static Pal {
@@ -117,8 +135,12 @@ pub fn pal(dark: bool) -> &'static Pal {
             on_acc: Color::WHITE,
             sel: rgba("#8a5fc9", 0.22),
             sel_editor: rgba("#8a5fc9", 0.26),
-            scrim_palette: rgba("#281e0f", 0.16),
-            scrim_settings: rgba("#281e0f", 0.22),
+            // The design's faint brown scrim does not show on this palette.
+            scrim_palette: Color::BLACK.alpha(0.36),
+            scrim_settings: Color::BLACK.alpha(0.42),
+            raised: hex("#282622"),
+            ring: rgba("#fff0d2", 0.10),
+            shade: Color::BLACK,
         })
     } else {
         L.get_or_init(|| Pal {
@@ -146,6 +168,9 @@ pub fn pal(dark: bool) -> &'static Pal {
             sel_editor: rgba("#8a5fc9", 0.26),
             scrim_palette: rgba("#281e0f", 0.16),
             scrim_settings: rgba("#281e0f", 0.22),
+            raised: hex("#fdfcf9"),
+            ring: rgba("#1e1405", 0.10),
+            shade: hex("#281c0a"),
         })
     }
 }
@@ -199,36 +224,47 @@ pub fn serif(size: f32, weight: f32) -> TextStyle {
     TextStyle::new(size, weight).family(SERIF).lh(normal_lh(SERIF, size))
 }
 
+fn shadow(y: f32, blur: f32, spread: f32, color: Color) -> Shadow {
+    Shadow { x: 0.0, y, blur, spread, color, inset: false }
+}
+
+/// A one-point line around an element: `box-shadow: 0 0 0 1px`.
+pub fn edge(color: Color) -> Shadow {
+    shadow(0.0, 0.0, 1.0, color)
+}
+
+/// A floating surface's shadows: its hairline, a near shadow, and a far one at `y`. The far
+/// shadow's alpha is `light` on a light theme. A dark theme needs a stronger one to show at all.
+fn lifted(p: &Pal, y: f32, blur: f32, spread: f32, light: f32) -> [Shadow; 3] {
+    let near = if p.dark { 0.30 } else { 0.07 };
+    let far = if p.dark { (light + 0.25).min(0.7) } else { light };
+    [edge(p.ring), shadow(1.0, 3.0, 0.0, p.shade.alpha(near)), shadow(y, blur, spread, p.shade.alpha(far))]
+}
+
 /// `0 1px 2px rgba(40,28,10,.14), 0 0 0 1px rgba(40,28,10,.05)`: the raised segment.
-pub fn seg_shadows() -> [Shadow; 2] {
-    [
-        Shadow { x: 0.0, y: 1.0, blur: 2.0, spread: 0.0, color: rgba("#281c0a", 0.14), inset: false },
-        Shadow { x: 0.0, y: 0.0, blur: 0.0, spread: 1.0, color: rgba("#281c0a", 0.05), inset: false },
-    ]
+pub fn seg_shadows(p: &Pal) -> [Shadow; 2] {
+    let (near, line) = if p.dark { (0.35, p.ring.alpha(0.06)) } else { (0.14, p.shade.alpha(0.05)) };
+    [shadow(1.0, 2.0, 0.0, p.shade.alpha(near)), edge(line)]
 }
 
-/// `0 0 0 1px rgba(30,20,5,.10), 0 14px 34px -10px rgba(40,28,10,.35)`: the folder menu.
-pub fn menu_shadows() -> [Shadow; 2] {
-    [
-        Shadow { x: 0.0, y: 0.0, blur: 0.0, spread: 1.0, color: rgba("#1e1405", 0.10), inset: false },
-        Shadow { x: 0.0, y: 14.0, blur: 34.0, spread: -10.0, color: rgba("#281c0a", 0.35), inset: false },
-    ]
+/// The formatting toolbar and the notices.
+pub fn bar_shadows(p: &Pal) -> [Shadow; 3] {
+    lifted(p, 8.0, 26.0, -8.0, 0.24)
 }
 
-/// `0 0 0 1px rgba(30,20,5,.10), 0 24px 60px -16px rgba(40,28,10,.45)`: the palette.
-pub fn palette_shadows() -> [Shadow; 2] {
-    [
-        Shadow { x: 0.0, y: 0.0, blur: 0.0, spread: 1.0, color: rgba("#1e1405", 0.10), inset: false },
-        Shadow { x: 0.0, y: 24.0, blur: 60.0, spread: -16.0, color: rgba("#281c0a", 0.45), inset: false },
-    ]
+/// `0 14px 34px -10px rgba(40,28,10,.35)` and a hairline: the menus.
+pub fn menu_shadows(p: &Pal) -> [Shadow; 3] {
+    lifted(p, 14.0, 34.0, -10.0, 0.35)
 }
 
-/// `0 0 0 1px rgba(30,20,5,.08), 0 30px 80px -20px rgba(40,28,10,.45)`: the settings sheet.
-pub fn settings_shadows() -> [Shadow; 2] {
-    [
-        Shadow { x: 0.0, y: 0.0, blur: 0.0, spread: 1.0, color: rgba("#1e1405", 0.08), inset: false },
-        Shadow { x: 0.0, y: 30.0, blur: 80.0, spread: -20.0, color: rgba("#281c0a", 0.45), inset: false },
-    ]
+/// `0 24px 60px -16px rgba(40,28,10,.45)` and a hairline: the palette.
+pub fn palette_shadows(p: &Pal) -> [Shadow; 3] {
+    lifted(p, 24.0, 60.0, -16.0, 0.45)
+}
+
+/// `0 30px 80px -20px rgba(40,28,10,.45)` and a hairline: the settings sheet and the dialogs.
+pub fn settings_shadows(p: &Pal) -> [Shadow; 3] {
+    lifted(p, 30.0, 80.0, -20.0, 0.45)
 }
 
 /// `0 1px 2px rgba(0,0,0,.25)`: a switch knob.
@@ -262,6 +298,46 @@ fn contrast(a: Color, b: Color) -> f32 {
     la.max(lb) / la.min(lb)
 }
 
+/// `t` of the way from `a` to `b` in sRGB values, as CSS mixes colours and as the design's own
+/// tones step. `Color::mix` works in linear light, where the same step is far too strong on a
+/// dark background and too weak on a light one.
+fn blend(a: Color, b: Color, t: f32) -> Color {
+    use rune::color::{srgb_decode, srgb_encode};
+    let m = |a: f32, b: f32| {
+        let (a, b) = (srgb_encode(a), srgb_encode(b));
+        srgb_decode(a + (b - a) * t)
+    };
+    Color { r: m(a.r, b.r), g: m(a.g, b.g), b: m(a.b, b.b), a: a.a + (b.a - a.a) * t }
+}
+
+/// How far the dividers, the soft accent fill and the code fill stand from the background.
+/// These are the steps of Paper and Ink.
+fn line_tone(bg: Color, ink: Color, dark: bool) -> Color {
+    blend(bg, ink, if dark { 0.10 } else { 0.12 })
+}
+
+fn soft_tone(bg: Color, acc: Color, dark: bool) -> Color {
+    blend(bg, acc, if dark { 0.14 } else { 0.11 })
+}
+
+fn code_tone(bg: Color, ink: Color) -> Color {
+    blend(bg, ink, 0.045)
+}
+
+/// The floating surfaces' fill, hairline and shadow tint.
+fn raised_tones(bg: Color, ink: Color, dark: bool) -> (Color, Color, Color) {
+    if dark {
+        (blend(bg, ink, 0.05), ink.alpha(0.11), Color::BLACK)
+    } else {
+        (blend(bg, Color::WHITE, 0.65), ink.alpha(0.11), blend(ink, Color::BLACK, 0.4))
+    }
+}
+
+/// `c`, moved until small text in it reads on both the page and the sidebar.
+fn text_tone(c: Color, bg: Color, side: Color, dark: bool) -> Color {
+    readable(readable(c, bg, dark, 4.5), side, dark, 4.5)
+}
+
 /// Quire's palette made from an Omarchy theme: its background is the paper, its foreground
 /// the ink, its accent the accent. The rest mixes from those, as the design's tones do.
 pub fn omarchy_pal(src: &str) -> Option<Pal> {
@@ -279,6 +355,8 @@ pub fn omarchy_pal(src: &str) -> Option<Pal> {
     let side = c("dark_background").unwrap_or_else(|| bg.mix(toward, if dark { 0.25 } else { 0.04 }));
     let on_acc = [Color::WHITE, Color::BLACK, bg].into_iter().max_by(|a, b| contrast(*a, acc).total_cmp(&contrast(*b, acc))).unwrap_or(Color::WHITE);
     let hover_a = if dark { 0.05 } else { 0.06 };
+    let (raised, ring, shade) = raised_tones(bg, fg, dark);
+    let err = c("red").unwrap_or(if dark { hex("#e8907c") } else { hex("#b0432f") });
     Some(Pal {
         dark,
         desk: c("darker_background").unwrap_or(side),
@@ -286,15 +364,15 @@ pub fn omarchy_pal(src: &str) -> Option<Pal> {
         side,
         ink: fg,
         ink2: c("light_foreground").unwrap_or_else(|| fg.mix(bg, 0.25)),
-        mute: c("dark_foreground").unwrap_or_else(|| fg.mix(bg, 0.45)),
+        mute: text_tone(c("dark_foreground").unwrap_or_else(|| fg.mix(bg, 0.45)), bg, side, dark),
         mark: c("muted").unwrap_or_else(|| fg.mix(bg, 0.65)),
-        line: bg.mix(fg, 0.12),
+        line: line_tone(bg, fg, dark),
         hover: fg.alpha(hover_a),
         act: fg.alpha(hover_a + 0.03),
-        acc,
-        soft: bg.mix(acc, 0.18),
-        code: bg.mix(fg, 0.05),
-        err: c("red").unwrap_or(if dark { hex("#e8907c") } else { hex("#b0432f") }),
+        acc: readable(acc, bg, dark, 4.5),
+        soft: soft_tone(bg, acc, dark),
+        code: code_tone(bg, fg),
+        err: readable(err, bg, dark, 4.5),
         button: acc,
         button_hover: acc.mix(bg, 0.15),
         white: Color::WHITE,
@@ -302,9 +380,17 @@ pub fn omarchy_pal(src: &str) -> Option<Pal> {
         on_acc,
         sel: acc.alpha(0.24),
         sel_editor: acc.alpha(0.3),
-        scrim_palette: if dark { Color::BLACK.alpha(0.3) } else { rgba("#281e0f", 0.16) },
-        scrim_settings: if dark { Color::BLACK.alpha(0.38) } else { rgba("#281e0f", 0.22) },
+        scrim_palette: scrim(shade, dark, 0.16),
+        scrim_settings: scrim(shade, dark, 0.22),
+        raised,
+        ring,
+        shade,
     })
+}
+
+/// The layer that dims the window under a dialog: the design's `light` alpha, or a deeper black.
+fn scrim(shade: Color, dark: bool, light: f32) -> Color {
+    shade.alpha(if dark { light + 0.2 } else { light })
 }
 
 static OMARCHY: std::sync::RwLock<Option<&'static Pal>> = std::sync::RwLock::new(None);
@@ -397,10 +483,10 @@ fn readable(c: Color, bg: Color, dark: bool, min: f32) -> Color {
 /// A palette with another accent: links, tags, buttons, the selection and the soft fills.
 pub fn with_accent(base: &Pal, c: Color) -> Pal {
     let mut p = *base;
-    p.acc = readable(c, base.bg, base.dark, 3.0);
+    p.acc = readable(c, base.bg, base.dark, 4.5);
     p.button = c;
     p.button_hover = c.mix(Color::BLACK, 0.14);
-    p.soft = base.bg.mix(c, if base.dark { 0.2 } else { 0.12 });
+    p.soft = soft_tone(base.bg, c, base.dark);
     p.link_line = c.alpha(0.4);
     p.on_acc = [Color::WHITE, Color::BLACK].into_iter().max_by(|a, b| contrast(*a, c).total_cmp(&contrast(*b, c))).unwrap_or(Color::WHITE);
     p.sel = c.alpha(0.22);
@@ -412,6 +498,7 @@ fn build(t: &ThemeDef) -> Pal {
     let [bg, side, ink, ink2, mute, mark, acc, err] = t.colors.map(hex);
     let dark = t.dark;
     let hover_a = if dark { 0.05 } else { 0.06 };
+    let (raised, ring, shade) = raised_tones(bg, ink, dark);
     let base = Pal {
         dark,
         desk: side,
@@ -419,15 +506,15 @@ fn build(t: &ThemeDef) -> Pal {
         side,
         ink,
         ink2,
-        mute,
+        mute: text_tone(mute, bg, side, dark),
         mark,
-        line: bg.mix(ink, if dark { 0.1 } else { 0.11 }),
+        line: line_tone(bg, ink, dark),
         hover: ink.alpha(hover_a),
         act: ink.alpha(hover_a + 0.03),
         acc,
         soft: bg,
-        code: bg.mix(ink, 0.045),
-        err,
+        code: code_tone(bg, ink),
+        err: readable(err, bg, dark, 4.5),
         button: acc,
         button_hover: acc,
         white: Color::WHITE,
@@ -435,8 +522,11 @@ fn build(t: &ThemeDef) -> Pal {
         on_acc: Color::WHITE,
         sel: acc,
         sel_editor: acc,
-        scrim_palette: if dark { Color::BLACK.alpha(0.3) } else { rgba("#281e0f", 0.16) },
-        scrim_settings: if dark { Color::BLACK.alpha(0.38) } else { rgba("#281e0f", 0.22) },
+        scrim_palette: scrim(shade, dark, 0.16),
+        scrim_settings: scrim(shade, dark, 0.22),
+        raised,
+        ring,
+        shade,
     };
     with_accent(&base, acc)
 }
@@ -460,12 +550,13 @@ pub fn theme_pal(id: &str, dark: bool) -> &'static Pal {
 pub fn themed(id: &str, dark: bool, accent: &str) -> &'static Pal {
     let base = theme_pal(id, dark);
     let Some(c) = parse_accent(accent).filter(|_| !accent.trim().is_empty()) else { return base };
-    type Cache = std::collections::HashMap<(String, String, bool), &'static Pal>;
+    type Cache = std::collections::HashMap<(usize, String), &'static Pal>;
     static CACHE: std::sync::Mutex<Option<Cache>> = std::sync::Mutex::new(None);
     let mut g = CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let map = g.get_or_insert_with(Default::default);
-    // The Omarchy palette can change, so its entry keys on its colours too.
-    let key = (format!("{id}{}", if id == "omarchy" { format!("{:?}", base.bg) } else { String::new() }), accent.trim().to_lowercase(), dark);
+    // A palette never moves and never leaves memory, so its address names it. A new Omarchy
+    // theme is a new palette.
+    let key = (std::ptr::from_ref(base) as usize, accent.trim().to_lowercase());
     map.entry(key).or_insert_with(|| Box::leak(Box::new(with_accent(base, c))))
 }
 
@@ -473,24 +564,84 @@ pub fn themed(id: &str, dark: bool, accent: &str) -> &'static Pal {
 mod theme_tests {
     use super::*;
 
+    /// The tones of every theme, one line for each: the Android app draws with the same ones,
+    /// and its `ThemesTest` reads this file. To write it again after a change, run the test
+    /// with `QUIRE_WRITE_TONES=1`.
+    #[test]
+    fn the_android_app_has_the_same_tones() {
+        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../android/app/src/test/resources/tones.txt");
+        let argb = |c: Color| {
+            let e = |v: f32| (rune::color::srgb_encode(v.clamp(0.0, 1.0)) * 255.0).round() as u32;
+            format!("{:02x}{:02x}{:02x}{:02x}", (c.a * 255.0).round() as u32, e(c.r), e(c.g), e(c.b))
+        };
+        let mut out = String::from("theme bg side ink ink2 mute mark line hover act acc soft code err button buttonHover linkLine onAcc sel selEditor scrimPalette scrimSettings raised ring shade\n");
+        for (id, dark, accent) in THEMES.iter().map(|t| (t.id, t.dark, "")).chain([("nord", true, "#c8414b"), ("paper", false, "#ffd75e")]) {
+            let p = themed(id, dark, accent);
+            let tones = [
+                p.bg, p.side, p.ink, p.ink2, p.mute, p.mark, p.line, p.hover, p.act, p.acc, p.soft, p.code, p.err, p.button, p.button_hover, p.link_line, p.on_acc, p.sel, p.sel_editor, p.scrim_palette,
+                p.scrim_settings, p.raised, p.ring, p.shade,
+            ];
+            out += &format!("{id}{accent} {}\n", tones.map(argb).join(" "));
+        }
+        if std::env::var_os("QUIRE_WRITE_TONES").is_some() {
+            std::fs::write(&file, &out).unwrap();
+        }
+        // A source package without the Android folder has nothing to compare.
+        if file.parent().is_some_and(|d| d.is_dir()) {
+            assert_eq!(std::fs::read_to_string(&file).unwrap_or_default(), out);
+        }
+    }
+
     #[test]
     fn every_theme_reads() {
         for t in THEMES {
             let p = theme_pal(t.id, t.dark);
             assert_eq!(p.dark, t.dark, "{}", t.id);
-            eprintln!("{:18} ink {:5.2} ink2 {:5.2} mute {:5.2} accent {:5.2}", t.id, contrast(p.ink, p.bg), contrast(p.ink2, p.bg), contrast(p.mute, p.bg), contrast(p.acc, p.bg));
-            // WCAG AA: 4.5 for body text. Muted text is for labels and hints.
-            assert!(contrast(p.ink, p.bg) >= 4.5, "{} ink {}", t.id, contrast(p.ink, p.bg));
-            assert!(contrast(p.ink2, p.bg) >= 4.5, "{} ink2 {}", t.id, contrast(p.ink2, p.bg));
-            assert!(contrast(p.mute, p.bg) >= 3.0, "{} mute {}", t.id, contrast(p.mute, p.bg));
-            assert!(contrast(p.acc, p.bg) >= 3.0, "{} accent {}", t.id, contrast(p.acc, p.bg));
+            // WCAG AA asks 4.5 for small text: the ink, the labels, the links and the errors.
+            for (what, c) in [("ink", p.ink), ("ink2", p.ink2), ("mute", p.mute), ("accent", p.acc), ("error", p.err)] {
+                assert!(contrast(c, p.bg) >= 4.5, "{} {what} on the page: {}", t.id, contrast(c, p.bg));
+            }
+            // Paper keeps the design's own label colour, which is 4.2 on its sidebar.
+            let least = if t.id == "paper" { 4.1 } else { 4.5 };
+            assert!(contrast(p.mute, p.side) >= least, "{} mute on the sidebar: {}", t.id, contrast(p.mute, p.side));
+            // The text of a tag on its chip.
+            assert!(contrast(p.acc, p.soft) >= 3.6, "{} accent on its soft fill: {}", t.id, contrast(p.acc, p.soft));
         }
+    }
+
+    /// The dividers and the raised surfaces step away from the page as much as Paper's and Ink's.
+    #[test]
+    fn every_theme_keeps_the_design_steps() {
+        let step = |a: Color, b: Color| {
+            let l = |c: Color| rune::color::srgb_encode(c.luminance());
+            (l(a) - l(b)).abs()
+        };
+        for t in THEMES {
+            let p = theme_pal(t.id, t.dark);
+            let line = step(p.line, p.bg);
+            assert!((0.05..=0.12).contains(&line), "{} line {line}", t.id);
+            // White has no room above it. Its hairline and its shadow lift the surface.
+            assert!(step(p.raised, p.bg) >= 0.01 || t.id == "white", "{} raised {}", t.id, step(p.raised, p.bg));
+            assert!(contrast(p.mute, p.raised) >= 4.0, "{} mute on a menu: {}", t.id, contrast(p.mute, p.raised));
+        }
+    }
+
+    #[test]
+    fn an_omarchy_theme_reads() {
+        let p = omarchy_pal(
+            "mode = \"dark\"\naccent = \"#7aa2f7\"\nbackground = \"#1a1b26\"\ndark_background = \"#13141c\"\nforeground = \"#a9b1d6\"\ndark_foreground = \"#5d658e\"\nmuted = \"#414868\"\nred = \"#f7768e\"\n",
+        )
+        .expect("the three main colours are there");
+        assert!(contrast(p.mute, p.bg) >= 4.5 && contrast(p.mute, p.side) >= 4.5, "mute {}", contrast(p.mute, p.bg));
+        assert!(contrast(p.acc, p.soft) >= 4.5, "a tag {}", contrast(p.acc, p.soft));
+        assert!(contrast(p.line, p.bg) < 1.5, "line {}", contrast(p.line, p.bg));
+        assert!(omarchy_pal("accent = \"#7aa2f7\"").is_none());
     }
 
     #[test]
     fn a_dark_accent_gets_lighter_on_a_dark_theme() {
         let p = themed("ink", true, "#3a1f6e");
-        assert!(contrast(p.acc, p.bg) >= 3.0);
+        assert!(contrast(p.acc, p.bg) >= 4.5);
         assert_eq!(format!("{:?}", p.button), format!("{:?}", hex("#3a1f6e")));
         assert!(parse_accent("#abc").is_some() && parse_accent("12ab9f").is_some());
         assert!(parse_accent("#12ab9").is_none() && parse_accent("blue").is_none());

@@ -4,8 +4,9 @@
 //! with transparent text lies over them and takes the typing. Both lay out the same text in the
 //! same font at the same width, so the caret and selection land on the drawn glyphs.
 
-use rune::{Color, El, Key, KeyEvent, ScrollFade, ScrollSpec, Span, TextEdit, TextStyle, Tx, col, el, icon, rich, row, text, text_input};
+use rune::{Color, El, Key, KeyEvent, ScrollSpec, Span, TextEdit, TextStyle, Tx, col, el, rich, row, text, text_input};
 
+use super::scroll_bar::{TRACK, scroll_area};
 use super::widgets::label;
 use super::{V, outline, preview, sidebar};
 use crate::app::{App, Mode};
@@ -44,7 +45,7 @@ pub fn body(v: V) -> El {
     }
     let mut area = col().key("doc-area").grow(1.0).min_w(0.0).min_h(0.0).h_full().child(doc_scroll(v));
     if shows_toolbar(v) {
-        area = area.child(toolbar_dock(v));
+        area = area.child(bottom_veil(p, "toolbar-veil", TOOLBAR_BOTTOM + TOOLBAR_H + 6.0, 44.0)).child(toolbar_dock(v));
     }
     let mut inner = row().key("sheet-row").grow(1.0).min_h(0.0).w_full().child(area);
     if v.right_visible() {
@@ -55,7 +56,7 @@ pub fn body(v: V) -> El {
         sheet = sheet.child(outline::status(v));
     }
     if focus {
-        sheet = sheet.child(focus_hint(v));
+        sheet = sheet.child(bottom_veil(p, "focus-veil", 34.0, 56.0)).child(focus_hint(v));
     }
     let mut r = row().key("body").grow(1.0).min_h(0.0).w_full();
     if left {
@@ -121,14 +122,26 @@ fn doc_scroll(v: V) -> El {
     }
     // A scroll viewport is a column: in a row its content would stretch to the viewport's
     // height and leave nothing to scroll.
-    let mut scroll = col().key("doc-scroll").grow(1.0).min_w(0.0).min_h(0.0).w_full().scroll(ScrollSpec { stick_bottom: false });
+    let mut scroll = col().min_w(0.0).scroll(ScrollSpec { stick_bottom: false });
     if shows_toolbar(v) {
-        // Text fades out at the bottom, so the toolbar floats on a clear band. The caret stays
-        // above the toolbar while you type.
-        let band = TOOLBAR_BOTTOM + TOOLBAR_H;
-        scroll = scroll.scroll_fade(ScrollFade::strength(band + 12.0).end_only()).scroll_margin(band + 16.0);
+        // The caret stays above the toolbar and its veil while you type.
+        scroll = scroll.scroll_margin(TOOLBAR_BOTTOM + TOOLBAR_H + 24.0);
     }
-    scroll.child(content)
+    let scroll = scroll.child(content);
+    // Focus mode is the note alone, without a scroll bar.
+    if focus { scroll.key("doc-scroll").grow(1.0).min_h(0.0).w_full() } else { scroll_area(v, "doc-scroll", scroll) }
+}
+
+/// The page colour over the bottom of the note: solid for `solid` points, then clear over the
+/// next `fade` points. The note scrolls under it and fades out before it reaches the toolbar or
+/// the hint, so no half line of text shows beside them. It takes no presses.
+fn bottom_veil(p: &Pal, key: &str, solid: f32, fade: f32) -> El {
+    let h = solid + fade;
+    // An ease in and out, in five steps. A straight ramp shows its two ends as edges.
+    let ramp = [(0.0, 1.0), (0.25, 0.86), (0.5, 0.5), (0.75, 0.14), (1.0, 0.0)];
+    let stops: Vec<(f32, Color)> = std::iter::once((0.0, p.bg)).chain(ramp.map(|(t, a)| ((solid + t * fade) / h, p.bg.alpha(a)))).collect();
+    // The scroll bar beside it stays whole.
+    el().key(key).pin(Some(0.0), None, Some(TRACK), Some(0.0)).h(h).inert().linear_gradient(0.0, stops)
 }
 
 /// The space under the floating toolbar, above the status bar.
@@ -144,50 +157,9 @@ fn shows_toolbar(v: V) -> bool {
     v.has_doc() && !v.focus() && s.mode == Mode::Source && s.settings().toolbar && !locked
 }
 
-/// The toolbar's lock: a plain note gets a password, and an unlocked note locks again. The
-/// accent marks a note that is locked and open now.
-fn lock_button(v: V) -> El {
-    use super::widgets::LOCK;
-    let p = v.p;
-    let open = v.s.active.as_deref().is_some_and(|a| v.s.note_unlocked(a));
-    let help = if open { "Lock now. The note needs its password again." } else { "Lock with a password" };
-    row()
-        .key("fmt-lock")
-        .size(28.0, 28.0)
-        .center()
-        .radius(6.0)
-        .hover(p.hover)
-        .hover_group()
-        .role("button")
-        .label(help)
-        .help(help)
-        .on_press_tx(|s: &mut App, tx| s.ask_lock(tx))
-        .child(icon(&LOCK, 16.0).color(if open { p.acc } else { p.mute }).group_color(if open { p.acc } else { p.ink }))
-}
-
-/// The toolbar's pin: it pins the note to the top of the tree, or unpins it. The accent marks a
-/// pinned note.
-fn pin_button(v: V) -> El {
-    use super::widgets::PIN;
-    let p = v.p;
-    let on = v.s.active.as_deref().is_some_and(|a| v.s.is_pinned(a));
-    let help = if on { "Unpin" } else { "Pin to the top of the tree" };
-    row()
-        .key("fmt-pin")
-        .size(28.0, 28.0)
-        .center()
-        .radius(6.0)
-        .hover(p.hover)
-        .hover_group()
-        .role("button")
-        .label(help)
-        .help(help)
-        .on_press(|s: &mut App| {
-            if let Some(a) = s.active.clone() {
-                s.toggle_pin(&a);
-            }
-        })
-        .child(icon(&PIN, 16.0).color(if on { p.acc } else { p.mute }).group_color(if on { p.acc } else { p.ink }))
+/// The width of the note's area: the window less the sidebar and the outline.
+fn area_width(v: V) -> f32 {
+    v.vw - if v.left_visible() { 248.0 } else { 0.0 } - if v.right_visible() { 236.0 } else { 0.0 }
 }
 
 /// The formatting toolbar's place: a band across the bottom of the note that centres the
@@ -199,52 +171,62 @@ fn toolbar_dock(v: V) -> El {
 /// The formatting toolbar: a pill that floats over the bottom of the note. The note scrolls
 /// under it.
 fn toolbar(v: V) -> El {
-    use super::widgets::{BOLD, BULLETS, CODE, HEADING, IMAGE, ITALIC, LINK, MIC, NUMBERS, QUOTE, STRIKE, TASK, WIKI, icon_button};
+    use super::widgets::{BOLD, BULLETS, CODE, HEADING, IMAGE, ITALIC, LINK, LOCK, MIC, NUMBERS, PIN, QUOTE, STRIKE, TASK, WIKI, floating, icon_toggle};
     use crate::format::Fmt;
     let p = v.p;
-    let k = crate::keys::k;
-    let btn = |key: &str, glyph: &'static rune::Icon, help: String, f: Fmt| icon_button(p, key, glyph, 16.0, &help).on_press_tx(move |s: &mut App, tx| s.format(f, tx));
-    let sep = |key: &str| el().key(key).w(1.0).h(16.0).mx(5.0).fill(p.line);
-    // No border: a shadow lifts the toolbar off the page. On a dark page a shadow hardly shows,
-    // so the toolbar is a little lighter than the page there.
-    let (fill, near, far) = if p.dark { (p.bg.mix(p.ink, 0.05), 0.45, 0.55) } else { (p.bg, 0.08, 0.14) };
-    let bar = row()
+    // Beside the sidebar of a small window the buttons move closer, so all of them stay in view.
+    let tight = area_width(v) < 540.0;
+    let (w, gap, gutter) = if tight { (25.0, 0.0, 3.0) } else { (28.0, 2.0, 5.0) };
+    let state = |key: &str, glyph: &'static rune::Icon, help: &str, on: bool| icon_toggle(p, key, glyph, 16.0, help, on).w(w).role("button").help_above();
+    let tool = |key: &str, glyph: &'static rune::Icon, help: &str, keys: &[&str]| {
+        let e = state(key, glyph, help, false);
+        if keys.is_empty() { e } else { e.help_keys([k(keys)]) }
+    };
+    let fmt = |key: &str, glyph: &'static rune::Icon, help: &str, keys: &[&str], f: Fmt| tool(key, glyph, help, keys).on_press_tx(move |s: &mut App, tx| s.format(f, tx));
+    let sep = |key: &str| el().key(key).w(1.0).h(16.0).mx(gutter).fill(p.ring);
+    let active = v.s.active.as_deref();
+    let pinned = active.is_some_and(|a| v.s.is_pinned(a));
+    let open = active.is_some_and(|a| v.s.note_unlocked(a));
+    let mut bar = floating(p, row(), theme::bar_shadows(p))
         .key("toolbar")
         .h(TOOLBAR_H)
         .px(4.0)
-        .gap(2.0)
+        .gap(gap)
         .center_y()
         .radius(12.0)
-        .fill(fill.alpha(0.92))
-        .backdrop_blur(12.0)
-        .box_shadow(rune::Shadow { x: 0.0, y: 1.0, blur: 3.0, spread: 0.0, color: Color::BLACK.alpha(near), inset: false })
-        .box_shadow(rune::Shadow { x: 0.0, y: 8.0, blur: 28.0, spread: -6.0, color: Color::BLACK.alpha(far), inset: false })
         // A press between the buttons stays on the toolbar. The column under it would move
         // the caret to the end of the note.
         .on_press(|_: &mut App| {})
         .role("toolbar")
         .label("Formatting")
-        .child(btn("fmt-bold", &BOLD, format!("Bold ({})", k(&["Mod", "B"])), Fmt::Bold))
-        .child(btn("fmt-italic", &ITALIC, format!("Italic ({})", k(&["Mod", "I"])), Fmt::Italic))
-        .child(btn("fmt-strike", &STRIKE, "Strikethrough".into(), Fmt::Strike))
-        .child(btn("fmt-heading", &HEADING, "Heading".into(), Fmt::Heading))
+        .child(fmt("fmt-bold", &BOLD, "Bold", &["Mod", "B"], Fmt::Bold))
+        .child(fmt("fmt-italic", &ITALIC, "Italic", &["Mod", "I"], Fmt::Italic))
+        .child(fmt("fmt-strike", &STRIKE, "Strikethrough", &[], Fmt::Strike))
+        .child(fmt("fmt-heading", &HEADING, "Heading", &[], Fmt::Heading))
         .child(sep("sep-1"))
-        .child(btn("fmt-link", &LINK, format!("Link ({})", k(&["Mod", "K"])), Fmt::Link))
-        .child(btn("fmt-wiki", &WIKI, "Note link".into(), Fmt::Wiki))
+        .child(fmt("fmt-link", &LINK, "Link", &["Mod", "K"], Fmt::Link))
+        .child(fmt("fmt-wiki", &WIKI, "Note link", &[], Fmt::Wiki))
         .child(sep("sep-2"))
-        .child(btn("fmt-bullets", &BULLETS, "Bulleted list".into(), Fmt::Bullet))
-        .child(btn("fmt-numbers", &NUMBERS, "Numbered list".into(), Fmt::Number))
-        .child(btn("fmt-task", &TASK, "Task".into(), Fmt::Task))
-        .child(btn("fmt-quote", &QUOTE, "Quote".into(), Fmt::Quote))
-        .child(btn("fmt-code", &CODE, "Code".into(), Fmt::Code))
+        .child(fmt("fmt-bullets", &BULLETS, "Bulleted list", &[], Fmt::Bullet))
+        .child(fmt("fmt-numbers", &NUMBERS, "Numbered list", &[], Fmt::Number))
+        .child(fmt("fmt-task", &TASK, "Task", &[], Fmt::Task))
+        .child(fmt("fmt-quote", &QUOTE, "Quote", &[], Fmt::Quote))
+        .child(fmt("fmt-code", &CODE, "Code", &[], Fmt::Code))
         .child(sep("sep-3"))
-        .child(icon_button(p, "fmt-image", &IMAGE, 16.0, &format!("Insert an image ({})", k(&["Mod", "Shift", "I"]))).on_press_tx(|s: &mut App, tx| s.pick_image(tx)));
+        .child(tool("fmt-image", &IMAGE, "Insert an image", &["Mod", "Shift", "I"]).on_press_tx(|s: &mut App, tx| s.pick_image(tx)));
     // Only macOS and Omarchy have dictation that the button can start.
-    let bar = match v.s.dictation.kind {
-        Some(kind) => bar.child(icon_button(p, "fmt-dictate", &MIC, 16.0, kind.help()).on_press_tx(|s: &mut App, tx| s.dictate(tx))),
-        None => bar,
-    };
-    bar.child(sep("sep-4")).child(pin_button(v)).child(lock_button(v))
+    if let Some(kind) = v.s.dictation.kind {
+        bar = bar.child(tool("fmt-dictate", &MIC, kind.help(), &[]).on_press_tx(|s: &mut App, tx| s.dictate(tx)));
+    }
+    bar.child(sep("sep-4"))
+        // Pins the note to the top of the tree, or unpins it.
+        .child(state("fmt-pin", &PIN, if pinned { "Unpin" } else { "Pin to the top of the tree" }, pinned).on_press(|s: &mut App| {
+            if let Some(a) = s.active.clone() {
+                s.toggle_pin(&a);
+            }
+        }))
+        // A plain note gets a password, and an unlocked note locks again.
+        .child(state("fmt-lock", &LOCK, if open { "Lock now. The note needs its password again." } else { "Lock with a password" }, open).on_press_tx(|s: &mut App, tx| s.ask_lock(tx)))
 }
 
 fn crumb(v: V) -> El {
@@ -306,6 +288,9 @@ fn crumb(v: V) -> El {
     }
 }
 
+/// How far the fill of a code block goes past its text on the left and the right.
+const CODE_PAD: f32 = 12.0;
+
 fn source(v: V) -> El {
     let p = v.p;
     let s = v.s;
@@ -317,22 +302,33 @@ fn source(v: V) -> El {
 
     let mut mirror = col().key("hl").w_full().a11y_hidden();
     let mut fence = false;
-    // Each line is cached: typing inside a line builds only that line again.
-    let theme_id = (v.dark, s.settings().font.clone(), s.settings().size, s.names_gen);
+    // Each line is cached: typing inside a line builds only that line again. A palette keeps its
+    // address, so a new theme or a new accent draws every line again.
+    let theme_id = (std::ptr::from_ref(p) as usize, s.settings().font.clone(), s.settings().size, s.names_gen);
     // A line is a table row only with the lines around it, so the table parts come first.
     let tables = md::table_lines(doc);
+    let last = doc.split('\n').count() - 1;
     for (i, ln) in doc.split('\n').enumerate() {
         let is_f = md::is_fence(ln);
         let in_code = is_f || fence;
         let opacity = dim.map(|(a, b)| if i < a || i > b { 0.28f32 } else { 1.0 });
         let table = tables.get(i).copied().flatten();
-        let version = (ln, in_code, is_f, table, opacity.map(f32::to_bits), &theme_id);
+        // The first and the last line of a code block have its round corners.
+        let ends = (in_code && !fence, in_code && ((is_f && fence) || i == last));
+        let version = (ln, in_code, is_f, ends, table, opacity.map(f32::to_bits), &theme_id);
         let names = &s.names;
         mirror = mirror.child(rune::memo(format!("ln-{i}"), version, || {
             let mut line_el;
             if in_code {
                 let spans = if is_f { vec![Span { color: Some(p.mark), ..Span::new(0, ln.len()) }] } else { Vec::new() };
-                line_el = rich(if ln.is_empty() { " ".to_string() } else { ln.to_string() }, spans).fill(p.code).color(p.ink2);
+                // The fill is wider than the text, and the text keeps its place under the input.
+                let (top, bottom) = (if ends.0 { 6.0 } else { 0.0 }, if ends.1 { 6.0 } else { 0.0 });
+                line_el = rich(if ln.is_empty() { " ".to_string() } else { ln.to_string() }, spans)
+                    .fill(p.code)
+                    .corners([top, top, bottom, bottom])
+                    .mx(-CODE_PAD)
+                    .px(CODE_PAD)
+                    .color(p.ink2);
             } else {
                 let (spans, strikes) = match table {
                     Some(t) => hl_table(p, ln, t, names),
@@ -343,7 +339,10 @@ fn source(v: V) -> El {
                     line_el = line_el.strike(a, b, Some(c));
                 }
             }
-            line_el = line_el.font(style).wrap().w_full();
+            line_el = line_el.font(style).wrap();
+            if !in_code {
+                line_el = line_el.w_full();
+            }
             if let Some(o) = opacity {
                 line_el = line_el.opacity(o).opacity_motion(rune::Spring::new(0.2, 0.0));
             }
@@ -360,7 +359,7 @@ fn source(v: V) -> El {
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .color(Color::TRANSPARENT)
         .caret(p.acc, p.sel_editor)
-        .placeholder("Start writing…", theme::hex("#9a9184"))
+        .placeholder("Start writing…", p.mute)
         .spellcheck(s.settings().spellcheck)
         .label("Note")
         .on_edit(|s: &mut App| s.cur_edit())
@@ -664,7 +663,7 @@ fn focus_hint(v: V) -> El {
         .pin(Some(0.0), None, Some(0.0), Some(14.0))
         .justify_center()
         .inert()
-        .child(super::widgets::padded(format!("{} words · esc to leave focus", group(wc)), mono(11.5, 400.0), p.mute, 10.0, 4.0, 0.0).radius(6.0).fill(p.bg))
+        .child(label(format!("{} {} · esc to leave focus", group(wc), if wc == 1 { "word" } else { "words" }), mono(11.5, 400.0), p.mute))
 }
 
 /// 1234 as "1,234", as `toLocaleString` writes it in English.

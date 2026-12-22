@@ -133,22 +133,25 @@ impl Rich {
 
     /// A run with a padded background, as CSS draws inline code and tags.
     fn chip(&mut self, t: &str, size: f32, mono_w: f32, pad_y: f32, pad_x: f32, color: Option<Color>, bg: Color) {
-        // A mono space is `mono_w` em wide, so a space at this size is exactly the padding left
-        // over after the background's own outset.
-        let side = (pad_x - pad_y).max(0.0);
-        let space = side / mono_w;
+        // The background grows by `pad_y` past its text on every side. So the horizontal padding
+        // is two spaces: the inner one has the background, and the outer one is the room that the
+        // background grows into. A mono space is `mono_w` em wide, which gives its size. No line
+        // breaks at a no-break space, so the padding stays with its text.
+        let (inner, outer) = ((pad_x - pad_y).max(0.0) / mono_w, pad_y / mono_w);
+        self.space(outer, None, 0.0);
+        self.space(inner, Some(bg), pad_y);
         let a = self.text.len();
-        self.text.push(' ');
-        let b = self.text.len();
         self.text.push_str(t);
-        let c = self.text.len();
-        self.text.push(' ');
-        let d = self.text.len();
-        if space > 0.5 {
-            self.spans.push(Span { mono: true, size: Some(space), bg: Some(bg), bg_pad: pad_y, ..Span::new(a, b) });
-            self.spans.push(Span { mono: true, size: Some(space), bg: Some(bg), bg_pad: pad_y, ..Span::new(c, d) });
-        }
-        self.spans.push(Span { mono: true, size: Some(size), color, bg: Some(bg), bg_pad: pad_y, ..Span::new(b, c) });
+        self.spans.push(Span { mono: true, size: Some(size), color, bg: Some(bg), bg_pad: pad_y, ..Span::new(a, self.text.len()) });
+        self.space(inner, Some(bg), pad_y);
+        self.space(outer, None, 0.0);
+    }
+
+    /// A no-break mono space of this font size.
+    fn space(&mut self, size: f32, bg: Option<Color>, bg_pad: f32) {
+        let a = self.text.len();
+        self.text.push('\u{a0}');
+        self.spans.push(Span { mono: true, size: Some(size.max(0.5)), bg, bg_pad, ..Span::new(a, self.text.len()) });
     }
 
     fn el(self, style: TextStyle, color: Color) -> El {
@@ -266,7 +269,18 @@ fn block(v: V, look: &Look, names: &md::Names, b: Block) -> (f32, f32, El) {
             let mut c = col().key(format!("pv-{line}")).w_full().role("list");
             let gap = em * 0.25;
             let text_base = look.baseline(em, em * look.lh, look.asc, look.desc);
+            // The markers of a level share one column, as wide as its longest number, so the
+            // texts line up. A bullet and a task box use the same column.
+            let ns = em * 0.78;
+            let mut columns = std::collections::BTreeMap::<usize, f32>::new();
+            for it in &items {
+                let numbered = !it.task && it.marker.starts_with(|c: char| c.is_ascii_digit());
+                let w = if numbered { it.marker.len() as f32 * look.mono_w * ns } else { 0.0 };
+                let column = columns.entry(it.indent / 2).or_insert(em);
+                *column = column.max(w);
+            }
             for (i, it) in items.into_iter().enumerate() {
+                let column = columns[&(it.indent / 2)];
                 let mut r = Rich::default();
                 let base_color = if it.done { Some(p.mute) } else { None };
                 r.inline(&md::pretty(&it.text), Ctx::default(), p, look, names, base_color);
@@ -283,24 +297,25 @@ fn block(v: V, look: &Look, names: &md::Names, b: Block) -> (f32, f32, El) {
                         .key("box")
                         .size(sz, sz)
                         .mt(top)
+                        .mr(column - sz)
                         .center()
                         .radius(3.0)
-                        .border(1.5, if it.done { p.acc } else { p.mark })
+                        .border(1.5, if it.done { p.button } else { p.mark })
                         .role("checkbox")
                         .checked(it.done)
                         .cursor(rune::Cursor::Pointer)
                         .on_press(move |s: &mut App| s.toggle_task(line_no));
                     if it.done {
-                        bx = bx.fill(p.acc).child(icon(&CHECK, 9.0).color(p.on_acc));
+                        // `on_acc` reads on the solid accent. The accent for text can be lighter.
+                        bx = bx.fill(p.button).child(icon(&CHECK, 9.0).color(p.on_acc));
                     }
                     bx
                 } else if it.marker.as_bytes()[0].is_ascii_digit() {
-                    let ns = em * 0.78;
                     let nlh = ns * look.lh;
                     let shift = text_base - look.baseline(ns, nlh, 1.025, 0.275);
-                    el().key("num").min_w(ns * 1.3).mt(shift).child(text(it.marker.clone()).font(TextStyle::new(ns, 400.0).family(look.mono).lh(nlh)).color(p.mute))
+                    row().key("num").w(column).justify_end().mt(shift).child(text(it.marker.clone()).font(TextStyle::new(ns, 400.0).family(look.mono).lh(nlh)).color(p.mute))
                 } else {
-                    row().key("bullet").w(em).justify_center().child(text("•").font(body).color(p.acc))
+                    row().key("bullet").w(column).justify_center().child(text("•").font(body).color(p.acc))
                 };
                 let li = row()
                     .key(format!("li-{}", it.line))
@@ -478,3 +493,25 @@ fn tag_line(v: V, look: &Look, line: usize, t: &str) -> El {
 }
 
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A line can break before a chip, but not between the padding and the text of the chip.
+    #[test]
+    fn the_padding_of_a_chip_stays_with_its_text() {
+        let mut r = Rich::default();
+        r.push("and ", Ctx::default(), None);
+        r.chip("code", 15.0, 0.6, 1.8, 5.7, None, Color::BLACK);
+        assert_eq!(r.text, "and \u{a0}\u{a0}code\u{a0}\u{a0}");
+        // The padding and the text take the room that CSS gives them.
+        let room: f32 = r.spans.iter().filter(|s| s.size != Some(15.0)).map(|s| s.size.unwrap() * 0.6).sum();
+        assert!((room - 2.0 * 5.7).abs() < 0.01, "{room}");
+        // A chip alone is one unbreakable run, so its narrowest width is its whole width.
+        let mut chip = Rich::default();
+        chip.chip("code", 15.0, 0.6, 1.8, 5.7, None, Color::BLACK);
+        let (narrowest, widest) = rune::text::content_widths(&chip.text, &chip.spans, TextStyle::new(19.0, 400.0).family(theme::SERIF));
+        assert_eq!(narrowest, widest);
+    }
+}

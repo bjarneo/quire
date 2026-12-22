@@ -5,7 +5,8 @@ use std::collections::BTreeMap;
 use rune::{Color, El, ScrollSpec, Span, col, el, icon, rich, row, text, text_input};
 
 use super::V;
-use super::widgets::{CHEVRON_DOWN, CHEVRON_RIGHT, CLOSE, FOLDER, FOLDER_OPEN, FOLDER_PLUS, PIN, PLUS, SEARCH, label};
+use super::scroll_bar::scroll_area;
+use super::widgets::{CHEVRON_DOWN, CHEVRON_RIGHT, CLOSE, FOLDER, FOLDER_OPEN, FOLDER_PLUS, PIN, PLUS, SEARCH, field_box, floating, label, menu_item, menu_line, menu_motion};
 use crate::folders::{MenuOn, row_key};
 use crate::app::{App, Panel, Sel};
 use crate::keys::k;
@@ -27,22 +28,25 @@ pub fn sidebar(v: V) -> El {
             .gap(6.0)
             .center_y()
             .radius(7.0)
+            .fill(if s.vault_menu { p.hover } else { Color::TRANSPARENT })
             .hover(p.hover)
+            .press(p.act)
+            .hover_group()
             .role("button")
             .label(name.clone())
             .on_press(|s: &mut App| s.vault_menu = !s.vault_menu)
             .child(text(name).font(sans(14.0, 600.0)).color(p.ink).truncate().grow(1.0).shrink().min_w(0.0))
-            .child(icon(&CHEVRON_DOWN, 10.0).color(p.mute)),
+            .child(icon(&CHEVRON_DOWN, 10.0).color(p.mute).group_color(p.ink)),
     );
 
-    let mut tabs = row().key("panel-tabs").gap(2.0).pl(12.0).pr(12.0).pb(10.0).center_y();
+    let mut tabs = row().key("panel-tabs").gap(2.0).px(8.0).pb(10.0).center_y();
     for (id, lbl) in [(Panel::Files, "files"), (Panel::Search, "search"), (Panel::Tags, "tags")] {
         let on = s.left_panel == id;
         tabs = tabs.child(
             row()
                 .key(format!("panel-{lbl}"))
                 .h(24.0)
-                .px(8.0)
+                .px(10.0)
                 .center()
                 .radius(6.0)
                 .fill(if on { p.act } else { Color::TRANSPARENT })
@@ -66,6 +70,7 @@ pub fn sidebar(v: V) -> El {
                 .center()
                 .radius(6.0)
                 .hover(p.hover)
+                .press(p.act)
                 .hover_group()
                 .label("New folder")
                 .help("New folder")
@@ -78,7 +83,7 @@ pub fn sidebar(v: V) -> El {
         Panel::Search => search_panel(v),
         Panel::Tags => tags_panel(v),
     };
-    let list = col().key("side-scroll").grow(1.0).min_h(0.0).w_full().scroll(ScrollSpec { stick_bottom: false }).child(col().key("side-list").w_full().pb(12.0).child(body));
+    let list = scroll_area(v, "side-scroll", col().scroll(ScrollSpec { stick_bottom: false }).scroll_edge_fade(20.0).scroll_margin(20.0).child(col().key("side-list").w_full().pb(12.0).child(body)));
 
     let foot_btn = |key: &str, t: &str, kbd: String, run: fn(&mut App, &mut rune::Tx)| {
         row()
@@ -89,9 +94,11 @@ pub fn sidebar(v: V) -> El {
             .justify_between()
             .radius(6.0)
             .hover(p.hover)
+            .press(p.act)
+            .hover_group()
             .role("button")
             .on_press_tx(move |s: &mut App, tx| run(s, tx))
-            .child(label(t, sans(13.0, 400.0), p.ink2))
+            .child(label(t, sans(13.0, 400.0), p.ink2).group_color(p.ink))
             .child(label(kbd, mono(11.0, 400.0), p.mute))
     };
     let foot = col()
@@ -113,32 +120,18 @@ pub fn sidebar(v: V) -> El {
 fn vault_menu(v: V) -> El {
     let p = v.p;
     let path = v.s.vault.as_ref().map_or(String::new(), |x| crate::store::tilde(&x.path));
-    let item = |key: &str, t: &str, run: fn(&mut App, &mut rune::Tx)| {
-        row()
-            .key(key)
-            .w_full()
-            .h(30.0)
-            .px(10.0)
-            .center_y()
-            .radius(6.0)
-            .hover(p.hover)
-            .role("menuitem")
-            .on_press_tx(move |s: &mut App, tx| run(s, tx))
-            .child(label(t, sans(13.0, 400.0), p.ink))
-    };
-    let [a, b] = theme::menu_shadows();
-    let panel = col()
+    let item = |key: &str, t: &str, run: fn(&mut App, &mut rune::Tx)| menu_item(p, key, t, p.ink).on_press_tx(move |s: &mut App, tx| run(s, tx));
+    let panel = floating(p, col(), theme::menu_shadows(p))
         .key("vault-menu")
         .absolute(10.0, 40.0)
         .w(228.0)
         .padding(5.0)
-        .radius(9.0)
-        .fill(p.bg)
-        .box_shadow(a)
-        .box_shadow(b)
+        .radius(10.0)
+        .transition(menu_motion())
         .role("menu")
         .modal(true, |s: &mut App| s.vault_menu = false)
-        .child(text(path).font(mono(11.0, 400.0).lh(11.0 * 1.45)).color(p.mute).wrap().wrap_anywhere().pt(7.0).px(10.0).pb(8.0))
+        .child(text(path).font(mono(11.0, 400.0).lh(11.0 * 1.45)).color(p.mute).wrap().wrap_anywhere().pt(7.0).px(10.0).pb(5.0))
+        .child(menu_line(p, "line"))
         .child(item("menu-switch", "Switch folder…", |s, tx| s.go_welcome(tx)))
         .child(item("menu-settings", "Settings", |s, _| s.open_settings()));
     el().key("vault-menu-layer").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).paint_order(31).child(panel)
@@ -223,6 +216,7 @@ fn walk(v: V, n: &Node, depth: usize, rows: &mut Vec<El>) {
             .center()
             .radius(5.0)
             .hover(v.p.hover)
+            .press(v.p.act)
             .label("New note in this folder")
             .help("New note here")
             .group_opacity(0.0, 1.0)
@@ -286,6 +280,10 @@ fn pins_group(v: V, pinned: &[String]) -> El {
     c
 }
 
+/// How far each level of the tree stands in. It is the folder icon and its gap, so the name of a
+/// note starts under the name of its folder.
+const STEP: f32 = 21.0;
+
 /// A row of the tree. `glyph` takes the place of the folder icon, as the Pinned group's pin does.
 #[allow(clippy::too_many_arguments)]
 fn tree_row(v: V, key: &str, name: &str, depth: usize, folder: bool, open: bool, on: bool, glyph: Option<&'static rune::Icon>) -> El {
@@ -305,12 +303,13 @@ fn tree_row(v: V, key: &str, name: &str, depth: usize, folder: bool, open: bool,
         .key(key)
         .h(28.0)
         .mx(8.0)
-        .pl(8.0 + depth as f32 * 20.0)
+        .pl(8.0 + depth as f32 * STEP)
         .pr(if folder { 4.0 } else { 8.0 })
         .gap(6.0)
         .center_y()
         .radius(6.0)
-        .hover(p.hover)
+        .hover(if on { Color::TRANSPARENT } else { p.hover })
+        .press(if on { Color::TRANSPARENT } else { p.act })
         .hover_group()
         .role("treeitem")
         .label(name.to_string())
@@ -328,7 +327,7 @@ fn tree_row(v: V, key: &str, name: &str, depth: usize, folder: bool, open: bool,
         let glyph = glyph.unwrap_or(if open { &FOLDER_OPEN } else { &FOLDER });
         r = r.expanded(open).child(el().key("ficon").size(15.0, 15.0).center().child(icon(glyph, 15.0).color(p.mute)));
     }
-    r.child(text(name).font(sans(13.5, weight)).color(color).truncate().grow(1.0).shrink().min_w(0.0))
+    r.child(text(name).font(sans(13.5, weight)).color(color).group_color(p.ink).truncate().grow(1.0).shrink().min_w(0.0))
 }
 
 /// The row where a new folder gets its name.
@@ -338,7 +337,7 @@ fn new_folder_row(v: V, depth: usize, edit: &rune::TextEdit) -> El {
         .key("new-folder-row")
         .h(28.0)
         .mx(8.0)
-        .pl(8.0 + depth as f32 * 20.0)
+        .pl(8.0 + depth as f32 * STEP)
         .pr(8.0)
         .gap(6.0)
         .center_y()
@@ -352,7 +351,7 @@ fn new_folder_row(v: V, depth: usize, edit: &rune::TextEdit) -> El {
                     .single_line()
                     .w_full()
                     .color(p.ink)
-                    .placeholder("Folder name", theme::hex("#9a9184"))
+                    .placeholder("Folder name", p.mute)
                     .caret(p.ink, p.sel)
                     .label("New folder name")
                     .on_edit(|s: &mut App| &mut s.new_folder.get_or_insert_with(|| crate::folders::NewFolder { parent: String::new(), edit: rune::TextEdit::new("") }).edit)
@@ -378,6 +377,8 @@ pub fn tree_menu(v: V) -> El {
     }
     type Run = Box<dyn Fn(&mut App, &mut rune::Tx)>;
     let mut items: Vec<(&str, Run)> = Vec::new();
+    // The item that deletes comes last, under a line and in the error colour.
+    let deletes = !matches!(m.on, MenuOn::Root);
     match m.on.clone() {
         MenuOn::Folder(f) => {
             let (f2, f3) = (f.clone(), f.clone());
@@ -413,29 +414,28 @@ pub fn tree_menu(v: V) -> El {
         }
     }
     let w = 200.0;
-    let h = 10.0 + 30.0 * items.len() as f32;
+    let h = 10.0 + 30.0 * items.len() as f32 + if deletes { 9.0 } else { 0.0 };
     let x = m.x.min(v.vw - w - 8.0).max(8.0);
     let y = m.y.min(v.vh - h - 8.0).max(8.0);
-    let [a, b] = theme::menu_shadows();
-    let mut panel = col().key("tree-menu").absolute(x, y).w(w).padding(5.0).radius(9.0).fill(p.bg).box_shadow(a).box_shadow(b).role("menu").modal(true, |s: &mut App| s.tree_menu = None);
+    let mut panel = floating(p, col(), theme::menu_shadows(p))
+        .key("tree-menu")
+        .absolute(x, y)
+        .w(w)
+        .padding(5.0)
+        .radius(10.0)
+        .transition(menu_motion())
+        .role("menu")
+        .modal(true, |s: &mut App| s.tree_menu = None);
+    let last = items.len() - 1;
     for (i, (t, run)) in items.into_iter().enumerate() {
-        panel = panel.child(
-            row()
-                .key(format!("tm-{i}"))
-                .w_full()
-                .h(30.0)
-                .px(10.0)
-                .center_y()
-                .radius(6.0)
-                .hover(p.hover)
-                .role("menuitem")
-                .label(t)
-                .on_press_tx(move |s: &mut App, tx| {
-                    s.tree_menu = None;
-                    run(s, tx);
-                })
-                .child(label(t, sans(13.0, 400.0), p.ink)),
-        );
+        let delete = deletes && i == last;
+        if delete {
+            panel = panel.child(menu_line(p, "line"));
+        }
+        panel = panel.child(menu_item(p, format!("tm-{i}"), t, if delete { p.err } else { p.ink }).on_press_tx(move |s: &mut App, tx| {
+            s.tree_menu = None;
+            run(s, tx);
+        }));
     }
     el().key("tree-menu-layer").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).paint_order(55).child(panel)
 }
@@ -450,21 +450,18 @@ fn confirm_delete_folder(v: V, folder: &str, mx: f32, my: f32) -> El {
     let h = 104.0;
     let x = mx.min(v.vw - w - 8.0).max(8.0);
     let y = my.min(v.vh - h - 8.0).max(8.0);
-    let [a, b] = theme::menu_shadows();
     let f = folder.to_string();
     let button = |key: &str, t: &str, color: Color| {
-        row().key(key).h(30.0).px(12.0).center_y().radius(6.0).hover(p.hover).role("button").label(t).child(label(t, sans(13.0, 500.0), color))
+        row().key(key).h(30.0).px(12.0).center_y().radius(6.0).hover(p.hover).press(p.act).role("button").label(t).child(label(t, sans(13.0, 500.0), color))
     };
-    let panel = col()
+    let panel = floating(p, col(), theme::menu_shadows(p))
         .key("tree-menu")
         .absolute(x, y)
         .w(w)
         .padding(12.0)
         .gap(10.0)
-        .radius(9.0)
-        .fill(p.bg)
-        .box_shadow(a)
-        .box_shadow(b)
+        .radius(10.0)
+        .transition(menu_motion())
         .role("alertdialog")
         .label(msg.clone())
         .modal(true, |s: &mut App| s.tree_menu = None)
@@ -486,14 +483,13 @@ fn confirm_delete_folder(v: V, folder: &str, mx: f32, my: f32) -> El {
 pub fn drag_ghost(v: V) -> El {
     let p = v.p;
     let Some(d) = v.s.dragging.as_ref().filter(|d| d.active) else { return el() };
-    let [a, b] = theme::menu_shadows();
     let hint = match &d.target {
         _ if d.pin => "to Pinned".to_string(),
         Some(t) if t.is_empty() => "to the folder root".to_string(),
         Some(t) => format!("to {t}/"),
         None => String::new(),
     };
-    let mut r = row()
+    let mut r = floating(p, row(), theme::bar_shadows(p))
         .key("drag-ghost")
         .absolute(d.x + 14.0, d.y + 10.0)
         .gap(8.0)
@@ -501,9 +497,6 @@ pub fn drag_ghost(v: V) -> El {
         .h(28.0)
         .center_y()
         .radius(7.0)
-        .fill(p.bg)
-        .box_shadow(a)
-        .box_shadow(b)
         .paint_order(70)
         .inert()
         .child(label(md::base(&d.path), sans(13.0, 500.0), p.ink));
@@ -517,17 +510,11 @@ fn search_panel(v: V) -> El {
     let p = v.p;
     let s = v.s;
     let q = s.query.text.trim().to_string();
-    let mut box_ = row()
-        .key("search-box")
+    let mut box_ = field_box(p, "search-box", false)
         .h(34.0)
         .pl(10.0)
         .pr(8.0)
         .gap(8.0)
-        .center_y()
-        .border(1.0, p.line)
-        .border_layout()
-        .radius(7.0)
-        .fill(p.bg)
         .child(icon(&SEARCH, 13.0).color(p.mute))
         .child(
             text_input(&s.query, sans(13.0, 400.0))
@@ -538,7 +525,7 @@ fn search_panel(v: V) -> El {
                 .grow(1.0)
                 .min_w(0.0)
                 .color(p.ink)
-                .placeholder("Search notes", theme::hex("#9a9184"))
+                .placeholder("Search notes", p.mute)
                 .caret(p.ink, p.sel)
                 .on_edit(|s: &mut App| &mut s.query),
         );
@@ -550,13 +537,15 @@ fn search_panel(v: V) -> El {
                 .center()
                 .radius(5.0)
                 .hover(p.hover)
+                .press(p.act)
+                .hover_group()
                 .label("Clear")
                 .help("Clear")
                 .on_press_tx(|s: &mut App, tx| {
                     s.query = rune::TextEdit::new("");
                     tx.focus("search", false);
                 })
-                .child(icon(&CLOSE, 8.0).color(p.mute)),
+                .child(icon(&CLOSE, 8.0).color(p.mute).group_color(p.ink)),
         );
     }
     let results = if q.is_empty() { Vec::new() } else { md::search(s.files(), &q) };
@@ -571,7 +560,7 @@ fn search_panel(v: V) -> El {
     let mut c = col()
         .key("search-panel")
         .w_full()
-        .child(col().key("search-top").px(12.0).child(box_).child(text(summary).font(mono(11.0, 400.0)).color(p.mute).pt(10.0).px(2.0).pb(4.0)));
+        .child(col().key("search-top").px(8.0).child(box_).child(text(summary).font(mono(11.0, 400.0)).color(p.mute).pt(10.0).px(10.0).pb(4.0)));
     let ql = q.len();
     for (ri, r) in results.iter().enumerate() {
         let lines: Vec<&str> = s.files().get(&r.path).map(|t| t.split('\n').collect()).unwrap_or_default();
@@ -585,10 +574,11 @@ fn search_panel(v: V) -> El {
                 .key("res-head")
                 .gap(8.0)
                 .mx(8.0)
-                .px(12.0)
+                .px(10.0)
                 .py(4.0)
                 .radius(6.0)
                 .hover(p.hover)
+                .press(p.act)
                 .role("button")
                 .on_press_tx(move |s: &mut App, tx| s.open_file(&path, first, tx))
                 .child(text(md::base(&r.path)).font(name_style).color(p.ink).truncate().shrink())
@@ -597,13 +587,10 @@ fn search_panel(v: V) -> El {
         );
         for (hi, h) in r.hits.iter().take(4).enumerate() {
             let ln = lines.get(h.line).copied().unwrap_or("");
-            let a0 = floor_char(ln, h.col.saturating_sub(28));
-            let b0 = (h.col + ql).min(ln.len());
-            let c1 = floor_char(ln, (b0 + 90).min(ln.len()));
-            let pre = format!("{}{}", if a0 > 0 { "…" } else { "" }, ln[a0..h.col].trim_start());
+            let (pre, hit, post) = excerpt(ln, h.col, h.col + ql);
             // `<mark>` has 1 px of padding on each side: a mono space 1 px wide takes it.
-            let text_ = format!("{pre} {} {}", &ln[h.col..b0], &ln[b0..c1]);
-            let (m0, m1) = (pre.len(), pre.len() + 1 + (b0 - h.col) + 1);
+            let text_ = format!("{pre} {hit} {post}");
+            let (m0, m1) = (pre.len(), pre.len() + 1 + hit.len() + 1);
             let pad = Span { mono: true, size: Some(1.0 / 0.6), bg: Some(p.soft), ..Span::default() };
             let spans = vec![
                 Span { start: m0 as u32, end: (m0 + 1) as u32, ..pad },
@@ -613,17 +600,35 @@ fn search_panel(v: V) -> El {
             let path = r.path.clone();
             let sel = Sel { start: h.pos, end: h.pos + ql, line: Some(h.line), force_source: true };
             block = block.child(
-                el().key(format!("hit-{hi}")).my(1.0).mx(8.0).px(12.0).py(4.0).radius(6.0).hover(p.hover).role("button").on_press_tx(move |s: &mut App, tx| s.open_file(&path, Some(sel), tx)).child(
+                el().key(format!("hit-{hi}")).my(1.0).mx(8.0).px(10.0).py(4.0).radius(6.0).hover(p.hover).press(p.act).role("button").on_press_tx(move |s: &mut App, tx| s.open_file(&path, Some(sel), tx)).child(
                     rich(text_, spans).font(sans(12.5, 400.0).lh(12.5 * 1.45)).color(p.ink2).wrap().wrap_anywhere().w_full(),
                 ),
             );
         }
         if r.hits.len() > 4 {
-            block = block.child(text(format!("+ {} more", r.hits.len() - 4)).font(mono(11.0, 400.0)).color(p.mute).py(2.0).px(20.0));
+            block = block.child(text(format!("+ {} more", r.hits.len() - 4)).font(mono(11.0, 400.0)).color(p.mute).py(2.0).px(18.0));
         }
         c = c.child(block);
     }
     c
+}
+
+/// The words around the match at `a..b` of a line: about 28 bytes before it and 90 after it. A
+/// cut falls between two words, and "…" stands for the text that is left out.
+fn excerpt(ln: &str, a: usize, b: usize) -> (String, &str, String) {
+    let a = floor_char(ln, a.min(ln.len()));
+    let b = floor_char(ln, b.clamp(a, ln.len()));
+    let mut from = floor_char(ln, a.saturating_sub(28));
+    if from > 0 {
+        from += ln[from..a].find(char::is_whitespace).unwrap_or(0);
+    }
+    let mut to = floor_char(ln, (b + 90).min(ln.len()));
+    if to < ln.len() {
+        to = b + ln[b..to].rfind(char::is_whitespace).unwrap_or(to - b);
+    }
+    let pre = format!("{}{}", if from > 0 { "…" } else { "" }, ln[from..a].trim_start());
+    let post = if to < ln.len() { format!("{}…", ln[b..to].trim_end()) } else { ln[b..].to_string() };
+    (pre, &ln[a..b], post)
 }
 
 fn floor_char(s: &str, mut i: usize) -> usize {
@@ -649,14 +654,49 @@ fn tags_panel(v: V) -> El {
                 .mx(8.0)
                 .px(10.0)
                 .center_y()
-                .justify_between()
                 .radius(6.0)
                 .hover(p.hover)
+                .press(p.act)
+                .hover_group()
                 .role("button")
+                .label(format!("#{tag}"))
                 .on_press(move |s: &mut App| s.search_tag(&t))
-                .child(label(format!("#{tag}"), mono(12.5, 400.0), p.acc))
+                .child(label("#", mono(12.5, 400.0), p.acc))
+                .child(text(tag.clone()).font(mono(12.5, 400.0)).color(p.ink2).group_color(p.ink).truncate().grow(1.0).shrink().min_w(0.0))
                 .child(label(n.to_string(), mono(11.0, 400.0), p.mute)),
         );
     }
     c
+}
+
+#[cfg(test)]
+mod tests {
+    use super::excerpt;
+
+    #[test]
+    fn an_excerpt_is_cut_between_words() {
+        let ln = "The text editor I used in 2004 opened before I could lift my finger off the trackpad. The one I use now shows a splash screen, and I pay for every one of them.";
+        let a = ln.find("trackpad").unwrap();
+        let (pre, hit, post) = excerpt(ln, a, a + 8);
+        assert_eq!((pre.as_str(), hit), ("…lift my finger off the ", "trackpad"));
+        assert_eq!(post, ". The one I use now shows a splash screen, and I pay for every one of them.");
+        let (pre, hit, post) = excerpt(ln, 4, 8);
+        assert_eq!((pre.as_str(), hit), ("The ", "text"));
+        assert_eq!(post, " editor I used in 2004 opened before I could lift my finger off the trackpad. The one I…");
+    }
+
+    #[test]
+    fn an_excerpt_never_cuts_a_character() {
+        let ln = "ææææææææææææææææææææ blåbær øøøøøøøøøøøøøøøøøøøøøøøøøøøøøøøøøøøøøøøøøøøøøøøøøøøøøøøøøøøø";
+        let a = ln.find("blåbær").unwrap();
+        let (_, hit, post) = excerpt(ln, a, a + "blåbær".len());
+        assert_eq!(hit, "blåbær");
+        assert!(post.ends_with('…'));
+        // Offsets inside a character, or past the end, move back to a whole character.
+        for i in 0..ln.len() + 4 {
+            for n in 0..6 {
+                excerpt(ln, i, i + n);
+            }
+        }
+    }
 }

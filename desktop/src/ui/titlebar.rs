@@ -5,6 +5,7 @@ use rune::{Color, El, PointerButton, el, icon, row, text};
 use super::V;
 use super::widgets::{CLOSE, CODE, EYE, FOCUS, PLUS, SIDEBAR_LEFT, SIDEBAR_RIGHT, dots, icon_button, label};
 use crate::app::{App, Mode};
+use crate::keys::k;
 use crate::md;
 use crate::theme::{mono, sans};
 
@@ -26,14 +27,18 @@ fn bar(v: V) -> El {
     left = left
         .child(dots(p))
         .child(el().grow(1.0))
-        .child(icon_button(p, "toggle-left", &SIDEBAR_LEFT, 16.0, "Toggle sidebar").on_press(|s: &mut App| s.toggle_left()));
+        .child(icon_button(p, "toggle-left", &SIDEBAR_LEFT, 16.0, if s.persist.left_open { "Hide sidebar" } else { "Show sidebar" }).help_keys([k(&["Mod", "\\"])]).on_press(|s: &mut App| s.toggle_left()));
 
     // With the sidebar open, the first tab's left border sits on the line where the content starts.
     let mut tabs = row().key("tabs").grow(1.0).min_w(0.0).h(42.0).items_end().gap(2.0).pl(if left_visible { 0.0 } else { 6.0 }).pr(4.0).clip_rounded(0.0).offset(0.0, 1.0);
-    for p_ in s.tabs.iter().filter(|t| s.files().contains_key(*t)) {
-        tabs = tabs.child(tab(v, p_));
+    let open: Vec<&String> = s.tabs.iter().filter(|t| s.files().contains_key(*t)).collect();
+    let active = open.iter().position(|t| s.active.as_ref() == Some(*t));
+    for (i, path) in open.iter().enumerate() {
+        // A short line parts two tabs that both rest. The active tab has its own border.
+        let line = i + 1 < open.len() && active != Some(i) && active != Some(i + 1);
+        tabs = tabs.child(tab(v, path, line));
     }
-    tabs = tabs.child(icon_button(p, "new-tab", &PLUS, 12.0, "New note").mb(4.75).ml(2.0).on_press_tx(|s: &mut App, tx| s.new_note(None, tx)));
+    tabs = tabs.child(icon_button(p, "new-tab", &PLUS, 12.0, "New note").help_keys([k(&["Mod", "N"])]).mb(4.75).ml(2.0).on_press_tx(|s: &mut App, tx| s.new_note(None, tx)));
 
     let mut right = row().key("right-zone").h(42.0).pt(6.5).pl(6.0).pr(10.0).gap(6.0).center_y();
     if let Some(rel) = &s.update.available {
@@ -41,16 +46,11 @@ fn bar(v: V) -> El {
     }
     if v.has_doc() {
         // One button flips between source and preview. Its icon shows where it goes.
-        let (glyph, help) = if s.mode == Mode::Source {
-            (&EYE, format!("Show preview ({})", crate::keys::k(&["Mod", "E"])))
-        } else {
-            (&CODE, format!("Show source ({})", crate::keys::k(&["Mod", "E"])))
-        };
-        right = right.child(icon_button(p, "mode", glyph, 16.0, &help).role("switch").checked(s.mode == Mode::Preview).on_press_tx(|s: &mut App, tx| s.toggle_mode(tx)));
-        let help = format!("Focus mode ({})", crate::keys::k(&["Mod", "."]));
-        right = right.child(icon_button(p, "focus", &FOCUS, 16.0, &help).on_press_tx(|s: &mut App, tx| s.toggle_focus(tx)));
+        let (glyph, help) = if s.mode == Mode::Source { (&EYE, "Show preview") } else { (&CODE, "Show source") };
+        right = right.child(icon_button(p, "mode", glyph, 16.0, help).help_keys([k(&["Mod", "E"])]).role("switch").checked(s.mode == Mode::Preview).on_press_tx(|s: &mut App, tx| s.toggle_mode(tx)));
+        right = right.child(icon_button(p, "focus", &FOCUS, 16.0, "Focus mode").help_keys([k(&["Mod", "."])]).on_press_tx(|s: &mut App, tx| s.toggle_focus(tx)));
     }
-    right = right.child(icon_button(p, "toggle-right", &SIDEBAR_RIGHT, 16.0, "Toggle outline").on_press(|s: &mut App| s.toggle_right()));
+    right = right.child(icon_button(p, "toggle-right", &SIDEBAR_RIGHT, 16.0, if s.persist.right_open { "Hide outline" } else { "Show outline" }).on_press(|s: &mut App| s.toggle_right()));
 
     row()
         .key("titlebar")
@@ -82,12 +82,12 @@ fn update_button(v: V, version: &str) -> El {
         .help(help)
         .child(label(if busy { "Updating…" } else { "Update" }, sans(12.5, 500.0), p.on_acc));
     if !busy {
-        b = b.hover(p.button_hover).on_press_tx(|s: &mut App, tx| s.start_update(tx));
+        b = b.hover(p.button_hover).press(p.button_press()).on_press_tx(|s: &mut App, tx| s.start_update(tx));
     }
     b
 }
 
-fn tab(v: V, path: &str) -> El {
+fn tab(v: V, path: &str, line: bool) -> El {
     let p = v.p;
     let on = v.s.active.as_deref() == Some(path);
     let open_path = path.to_string();
@@ -118,6 +118,9 @@ fn tab(v: V, path: &str) -> El {
                 s.open_file(&open_path, None, tx);
             }
         });
+    if !on {
+        t = t.hover(p.hover);
+    }
     // Every tab has a 1 px border that takes room, transparent unless active, as in CSS.
     t = t.border_sides([1.0, 1.0, 0.0, 1.0], if on { p.line } else { Color::TRANSPARENT }).border_layout();
     let name = text(md::base(path)).font(sans(13.0, 400.0)).color(if on { p.ink } else { p.mute }).group_color(p.ink).truncate().grow(1.0).shrink().min_w(0.0);
@@ -131,8 +134,29 @@ fn tab(v: V, path: &str) -> El {
         .label("Close")
         .help("Close")
         .on_press(move |s: &mut App| s.close_tab(&close_path))
-        .child(icon(&CLOSE, 8.0).color(p.mute).group_opacity(if on { 1.0 } else { 0.55 }, 1.0));
-    t.child(name).child(close)
+        .child(icon(&CLOSE, 8.0).color(p.mute).group_color(p.ink));
+    // Only the active tab shows its close button at rest, so the name of another tab has the
+    // whole width. On hover the button covers the end of that name.
+    t = if on {
+        t.child(name).child(close)
+    } else {
+        let cover = p.side_hover();
+        let end = row()
+            .key("end")
+            .pin(None, Some(0.0), Some(0.0), Some(0.0))
+            .w(44.0)
+            .pr(6.0)
+            .center_y()
+            .justify_end()
+            .corners([0.0, 9.0, 0.0, 0.0])
+            .linear_gradient(std::f32::consts::FRAC_PI_2, [(0.0, cover.alpha(0.0)), (0.42, cover), (1.0, cover)])
+            .group_opacity(0.0, 1.0);
+        t.child(name).child(end.child(close))
+    };
+    if line {
+        t = t.child(el().key("line").pin(None, Some(11.0), Some(-2.5), None).size(1.0, 15.0).fill(p.line).group_opacity(1.0, 0.0));
+    }
+    t
 }
 
 fn focus_bar(v: V) -> El {

@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -28,8 +29,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
@@ -63,6 +67,7 @@ object QIcons {
     const val CHEVRON_RIGHT = "M2.5 1l3 3-3 3"
     const val FOLDER_CLOSED = "M2 4.5A1.5 1.5 0 0 1 3.5 3h2.6l1.5 1.6h4.9A1.5 1.5 0 0 1 14 6.1v5.4a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5z"
     const val FOLDER_OPEN = "M2 11.5v-7A1.5 1.5 0 0 1 3.5 3h2.6l1.5 1.6h3.9A1.5 1.5 0 0 1 13 6.1V7M2.3 12.3l1.5-4.1A1.5 1.5 0 0 1 5.2 7.2h8.2a.9.9 0 0 1 .85 1.2l-1.3 3.6a1.5 1.5 0 0 1-1.4 1H3.4a1.2 1.2 0 0 1-1.1-.7z"
+    const val FOLDER_PLUS = "M2 4.5A1.5 1.5 0 0 1 3.5 3h2.6l1.5 1.6h4.9A1.5 1.5 0 0 1 14 6.1v5.4a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5zM8 7v4M6 9h4"
     const val SEARCH = "M2.5 7a4.5 4.5 0 1 0 9 0a4.5 4.5 0 1 0-9 0M10.5 10.5L14 14"
     const val CHECK = "M1.5 5.2l2.4 2.4L8.5 2.6"
     /** Shown in source mode: the button switches to preview. */
@@ -151,35 +156,48 @@ fun IconBtn(d: String, viewport: Float = 16f, iconSize: Dp = 16.dp, stroke: Floa
     }
 }
 
+/**
+ * A surface that floats over the screen: its shadow, the raised fill and a hairline. A popup
+ * window has room for a shadow of 8 dp and cuts a larger one off, so a higher [lift] is only for
+ * a surface in the main window.
+ */
+@Composable
+fun Modifier.floating(shape: Shape, lift: Dp = 8.dp): Modifier {
+    val c = LocalQ.current
+    return shadow(lift, shape, ambientColor = c.shade, spotColor = c.shade)
+        .background(c.raised, shape)
+        .border(1.dp, c.ring, shape)
+}
+
+/** The line between two groups of a menu. */
+@Composable
+fun MenuLine() {
+    Box(Modifier.padding(horizontal = 10.dp, vertical = 4.dp).fillMaxWidth().height(1.dp).background(LocalQ.current.ring))
+}
+
 class SegOpt(val label: String, val on: Boolean, val onClick: () -> Unit)
 
-/** The segmented control. [small] is the source and preview switch in the title bar. */
+/** The segmented control. The picked part is raised from the track. */
 @Composable
-fun Segmented(opts: List<SegOpt>, small: Boolean = false, modifier: Modifier = Modifier) {
+fun Segmented(opts: List<SegOpt>, modifier: Modifier = Modifier) {
     val c = LocalQ.current
     Row(
         modifier
-            .clip(RoundedCornerShape(if (small) 7.dp else 8.dp))
-            .background(if (small) c.hover else c.side)
+            .clip(RoundedCornerShape(8.dp))
+            .background(c.side)
             .padding(2.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         opts.forEach { o ->
-            val shape = RoundedCornerShape(if (small) 5.dp else 6.dp)
+            val shape = RoundedCornerShape(6.dp)
             Box(
                 Modifier
-                    .height(if (small) 24.dp else 28.dp)
-                    .then(if (o.on) Modifier.shadow(1.dp, shape, ambientColor = Shadow, spotColor = Shadow).background(c.bg, shape) else Modifier)
-                    .tap(shape, pressed = Color.Transparent, onClick = o.onClick)
-                    .padding(horizontal = if (small) 9.dp else 12.dp),
+                    .height(28.dp)
+                    .then(if (o.on) Modifier.floating(shape, 1.dp) else Modifier)
+                    .tap(shape, pressed = if (o.on) Color.Transparent else c.hover, onClick = o.onClick)
+                    .padding(horizontal = 12.dp),
                 contentAlignment = Alignment.Center,
-            ) {
-                if (small) {
-                    Mono(o.label, 11.sp, if (o.on) c.ink else c.mute)
-                } else {
-                    Txt(o.label, 12.5.sp, if (o.on) c.ink else c.mute, maxLines = 1)
-                }
-            }
+            ) { Txt(o.label, 12.5.sp, if (o.on) c.ink else c.ink2, maxLines = 1) }
         }
     }
 }
@@ -256,7 +274,8 @@ enum class DecoKind { Underline, Box, LineBg }
 /**
  * A decoration that a span style can't draw: a link underline with an offset and its own color,
  * a rounded background behind a tag or inline code, or a full-width background behind a code line.
- * [em] is the font size of the decorated text, relative to the base text style.
+ * [em] is the font size of the decorated text, relative to the base text style. The [first] and
+ * the [last] line of a code block have the round corners of the block.
  */
 class Deco(
     val start: Int,
@@ -267,7 +286,12 @@ class Deco(
     val radius: Dp = 0.dp,
     val em: Float = 1f,
     val padV: Float = 0f,
+    val first: Boolean = false,
+    val last: Boolean = false,
 )
+
+/** How far the background of a code block goes past the text on each side. */
+private val CODE_PAD = 12.dp
 
 class Rich(val text: androidx.compose.ui.text.AnnotatedString, val decos: List<Deco>)
 
@@ -282,7 +306,12 @@ fun DrawScope.drawDecos(l: TextLayoutResult, decos: List<Deco>, basePx: Float) {
                 val l1 = l.getLineForOffset(max(d.start, d.end - 1))
                 val top = l.getLineTop(l0)
                 val bottom = l.getLineBottom(l1)
-                drawRect(d.color, Offset(0f, top), Size(size.width, bottom - top))
+                val pad = CODE_PAD.toPx()
+                val r = CornerRadius(6 * one, 6 * one)
+                val head = if (d.first) r else CornerRadius.Zero
+                val foot = if (d.last) r else CornerRadius.Zero
+                val block = Path().apply { addRoundRect(RoundRect(Rect(-pad, top, size.width + pad, bottom), head, head, foot, foot)) }
+                drawPath(block, d.color)
             }
             else -> {
                 if (d.end <= d.start) continue

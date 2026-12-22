@@ -1,8 +1,9 @@
 //! The welcome screen: create or open a folder, or pick a recent one.
 
-use rune::{Color, El, ScrollSpec, col, el, row, text, text_input};
+use rune::{Color, El, ScrollSpec, col, el, icon, row, text, text_input};
 
-use super::widgets::{MARK, MARK_ON_INK, dots, label, primary_button};
+use super::scroll_bar::scroll_area;
+use super::widgets::{FOLDER_OPEN, FOLDER_PLUS, MARK, MARK_ON_INK, dots, field_box, label, outline_button, primary_button};
 use super::{V, baseline_shift};
 use crate::app::App;
 use crate::store::tilde;
@@ -28,7 +29,9 @@ pub fn welcome(v: V) -> El {
         .gap(14.0)
         .center_y()
         .label("Quire")
-        .child(rune::icon(if p.dark { &MARK_ON_INK } else { &MARK }, 48.0).a11y_hidden())
+        // The mark stands in from the edge of its box by 16 of 100. The left edge of its front
+        // sheet lines up with the text under it.
+        .child(icon(if p.dark { &MARK_ON_INK } else { &MARK }, 48.0).ml(-48.0 * 0.16).a11y_hidden())
         .child(label("quire", sans(52.0, 600.0).lh(52.0).tracking(-0.045 * 52.0), p.ink).a11y_hidden());
     let title = col()
         .key("brand")
@@ -40,13 +43,13 @@ pub fn welcome(v: V) -> El {
         None => col()
             .key("actions")
             .gap(8.0)
-            .child(card(v, "create", "Create a new folder", "Start an empty notebook anywhere on your disk.", |s, tx| {
+            .child(card(v, "create", &FOLDER_PLUS, "Create a new folder", "Start an empty notebook anywhere on your disk.", |s, tx| {
                 let mut e = rune::TextEdit::new("");
                 e.focused = true;
                 s.creating = Some(e);
                 tx.focus("new-vault", false);
             }))
-            .child(card(v, "open", "Open a folder…", "Use any folder of .md files you already have.", |s, tx| s.open_folder_dialog(tx))),
+            .child(card(v, "open", &FOLDER_OPEN, "Open a folder…", "Use any folder of .md files you already have.", |s, tx| s.open_folder_dialog(tx))),
         Some(edit) => {
             let path = tilde(&s.new_vault_path());
             col()
@@ -58,22 +61,17 @@ pub fn welcome(v: V) -> El {
                 .radius(10.0)
                 .child(label("folder name", mono(11.0, 400.0), p.mute))
                 .child(
-                    row()
-                        .key("new-vault-box")
+                    field_box(p, "new-vault-box", false)
                         .h(38.0)
                         .px(12.0)
-                        .center_y()
-                        .border(1.0, p.line)
-                        .border_layout()
                         .radius(8.0)
-                        .fill(p.bg)
                         .child(
                             text_input(edit, sans(14.0, 400.0))
                                 .key("new-vault")
                                 .single_line()
                                 .grow(1.0)
                                 .color(p.ink)
-                                .placeholder("My notes", crate::theme::hex("#9a9184"))
+                                .placeholder("My notes", p.mute)
                                 .caret(p.ink, p.sel)
                                 .on_edit(|s: &mut App| s.creating.get_or_insert_with(|| rune::TextEdit::new("")))
                                 .on_submit(|s: &mut App, tx| s.create_vault(tx)),
@@ -85,26 +83,16 @@ pub fn welcome(v: V) -> El {
                         .key("create-buttons")
                         .gap(8.0)
                         .justify_end()
-                        .child(
-                            row()
-                                .key("cancel")
-                                .h(32.0)
-                                .px(14.0)
-                                .center()
-                                .radius(8.0)
-                                .border(1.0, p.line)
-                                .border_layout()
-                                .hover(p.hover)
-                                .role("button")
-                                .on_press(|s: &mut App| s.creating = None)
-                                .child(label("Cancel", sans(13.0, 400.0), p.ink2)),
-                        )
+                        .child(outline_button(p, "cancel", "Cancel", 32.0, |s, _| s.creating = None).px(14.0).radius(8.0))
                         .child(primary_button(p, "create-go", "Create", 32.0, 16.0, 13.0, |s, tx| s.create_vault(tx))),
                 )
         }
     };
 
-    let mut recent = col().key("recent").gap(2.0).child(label("recent", mono(11.0, 400.0), p.mute).pb(8.0));
+    let mut recent = col().key("recent").gap(2.0);
+    if !s.persist.vaults.is_empty() {
+        recent = recent.child(label("recent", mono(11.0, 400.0), p.mute).pb(8.0));
+    }
     let name_style = sans(14.0, 500.0);
     let small = mono(11.5, 400.0);
     let shift = baseline_shift(name_style, small);
@@ -121,6 +109,7 @@ pub fn welcome(v: V) -> El {
                 .mx(-10.0)
                 .radius(8.0)
                 .hover(p.hover)
+                .press(p.act)
                 .role("button")
                 .label(r.name.clone())
                 .on_press_tx(move |s: &mut App, tx| s.open_vault(path.clone(), tx))
@@ -149,14 +138,14 @@ pub fn welcome(v: V) -> El {
         .w_full()
         .fill(p.bg)
         .child(bar)
-        .child(col().key("welcome-scroll").grow(1.0).min_h(0.0).w_full().scroll(ScrollSpec { stick_bottom: false }).child(content))
+        .child(scroll_area(v, "welcome-scroll", col().scroll(ScrollSpec { stick_bottom: false }).child(content)))
 }
 
-fn card(v: V, key: &str, title: &str, desc: &str, run: fn(&mut App, &mut rune::Tx)) -> El {
+fn card(v: V, key: &str, glyph: &'static rune::Icon, title: &str, desc: &str, run: fn(&mut App, &mut rune::Tx)) -> El {
     let p = v.p;
     row()
         .key(key)
-        .gap(16.0)
+        .gap(14.0)
         .py(14.0)
         .px(16.0)
         .center_y()
@@ -164,10 +153,13 @@ fn card(v: V, key: &str, title: &str, desc: &str, run: fn(&mut App, &mut rune::T
         .border_layout()
         .radius(10.0)
         .fill(p.bg)
+        .hover(p.hover)
+        .press(p.act)
         .hover_group()
         .role("button")
         .label(title)
         .on_press_tx(move |s: &mut App, tx| run(s, tx))
+        .child(icon(glyph, 20.0).color(p.mute).group_color(p.acc))
         .child(
             col()
                 .grow(1.0)
@@ -175,7 +167,7 @@ fn card(v: V, key: &str, title: &str, desc: &str, run: fn(&mut App, &mut rune::T
                 .child(label(title, sans(14.5, 500.0), p.ink))
                 .child(label(desc, sans(12.5, 400.0), p.mute)),
         )
-        .child(label("→", mono(15.0, 400.0), p.mute))
+        .child(label("→", mono(15.0, 400.0), p.mute).group_color(p.ink))
         // The hover border: CSS changes the border colour; this ring fades in over it.
         .child(el().key("ring").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).radius(10.0).border(1.0, p.mark).fill(Color::TRANSPARENT).group_opacity(0.0, 1.0))
 }

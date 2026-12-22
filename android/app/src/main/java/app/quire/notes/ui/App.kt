@@ -7,7 +7,6 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.LocalActivity
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -15,7 +14,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -47,9 +45,9 @@ fun QuireApp(vm: QuireViewModel) {
     val activity = LocalActivity.current
     LaunchedEffect(dark, activity) { activity?.let { setBars(it, dark) } }
     val scheme = if (dark) {
-        darkColorScheme(primary = c.acc, background = c.bg, surface = c.bg, onSurface = c.ink, onBackground = c.ink, surfaceContainerLow = c.bg)
+        darkColorScheme(primary = c.acc, background = c.bg, surface = c.bg, onSurface = c.ink, onBackground = c.ink, surfaceContainerLow = c.raised)
     } else {
-        lightColorScheme(primary = c.acc, background = c.bg, surface = c.bg, onSurface = c.ink, onBackground = c.ink, surfaceContainerLow = c.bg)
+        lightColorScheme(primary = c.acc, background = c.bg, surface = c.bg, onSurface = c.ink, onBackground = c.ink, surfaceContainerLow = c.raised)
     }
     CompositionLocalProvider(
         LocalQ provides c,
@@ -93,12 +91,10 @@ private fun Toast(msg: String) {
         Box(
             Modifier
                 .widthIn(max = 420.dp)
-                .shadow(12.dp, RoundedCornerShape(8.dp), ambientColor = Shadow, spotColor = Shadow)
-                .background(c.bg, RoundedCornerShape(8.dp))
-                .border(1.dp, c.line, RoundedCornerShape(8.dp))
-                .padding(horizontal = 14.dp, vertical = 9.dp)
+                .floating(RoundedCornerShape(8.dp), 12.dp)
+                .padding(horizontal = 14.dp, vertical = 10.dp)
         ) {
-            Txt(msg, 12.5.sp, c.err, lineHeight = 18.sp)
+            Txt(msg, 13.sp, c.ink, lineHeight = 18.sp)
         }
     }
 }

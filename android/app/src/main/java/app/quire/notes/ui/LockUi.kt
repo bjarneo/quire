@@ -29,7 +29,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -144,8 +143,7 @@ fun LockDialog(vm: QuireViewModel) {
             Modifier
                 .widthIn(max = 400.dp)
                 .fillMaxWidth()
-                .shadow(14.dp, RoundedCornerShape(12.dp), ambientColor = Shadow, spotColor = Shadow)
-                .background(c.bg, RoundedCornerShape(12.dp))
+                .floating(RoundedCornerShape(12.dp), 16.dp)
                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
                 .padding(24.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),

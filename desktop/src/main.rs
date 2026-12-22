@@ -14,6 +14,8 @@ mod images;
 mod keys;
 mod lock;
 mod lock_app;
+#[cfg(test)]
+mod look_tests;
 mod mcp;
 mod md;
 mod pins;

@@ -1,6 +1,6 @@
 //! Small pieces the screens share: the design's icons, segmented controls and switches.
 
-use rune::{Color, El, Icon, Shadow, TextStyle, Tx, el, icon, row, text};
+use rune::{Color, El, Icon, Shadow, TextStyle, Transition, Tx, Vec2, el, icon, row, text};
 
 use crate::app::App;
 use crate::theme::{self, Pal, mono, sans};
@@ -47,7 +47,7 @@ svg!(CODE, 16.0, r#"<path d="M5.5 4.5L2 8l3.5 3.5M10.5 4.5L14 8l-3.5 3.5" fill="
 // The logo's mark: three sheets in a stack, the violet one in front (assets/brand).
 svg!(MARK, 100.0, r##"<rect x="38" y="10" width="46" height="60" rx="6" fill="#e1dbcf"/><rect x="27" y="20" width="46" height="60" rx="6" fill="#c9bfae"/><rect x="16" y="30" width="46" height="60" rx="6" fill="#7a4fba"/>"##);
 svg!(MARK_ON_INK, 100.0, r##"<rect x="38" y="10" width="46" height="60" rx="6" fill="#3a352e"/><rect x="27" y="20" width="46" height="60" rx="6" fill="#5f584e"/><rect x="16" y="30" width="46" height="60" rx="6" fill="#b597e8"/>"##);
-svg!(CHECK, 10.0, r##"<path d="M1.5 5.2l2.4 2.4L8.5 2.6" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>"##);
+svg!(CHECK, 10.0, r#"<path d="M1.5 5.2l2.4 2.4L8.5 2.6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>"#);
 
 /// A one-line text. Monospaced text gets its exact CSS width (0.6 em a character), because
 /// Rune rounds text boxes up to device pixels and those fractions add up along a row.
@@ -76,22 +76,86 @@ pub fn padded(s: impl Into<String>, style: TextStyle, c: Color, px: f32, py: f32
     if mono && n > 0 && ascii { e.w(n as f32 * 0.6 * style.size + 2.0 * px + extra) } else { e }
 }
 
+/// `e` with each of `shadows` under it.
+pub fn shadows(e: El, shadows: impl IntoIterator<Item = Shadow>) -> El {
+    shadows.into_iter().fold(e, |e, s| e.box_shadow(s))
+}
+
+/// A surface that floats over the window: a menu, a dialog, the toolbar. `lift` is one of the
+/// shadow sets in `theme.rs`.
+pub fn floating(p: &Pal, e: El, lift: [Shadow; 3]) -> El {
+    shadows(e.fill(p.raised), lift)
+}
+
+/// A menu grows out of its top left corner, where the pointer or the button is.
+pub fn menu_motion() -> Transition {
+    Transition::scale_anchor(0.97, Vec2 { x: 0.0, y: 0.0 })
+}
+
+/// A dialog settles into its place.
+pub fn dialog_motion() -> Transition {
+    Transition::scale(0.985)
+}
+
+/// One row of a menu.
+pub fn menu_item(p: &Pal, key: impl Into<String>, text_: &str, color: Color) -> El {
+    row()
+        .key(key.into())
+        .w_full()
+        .h(30.0)
+        .px(10.0)
+        .center_y()
+        .radius(6.0)
+        .hover(p.hover)
+        .press(p.act)
+        .role("menuitem")
+        .label(text_)
+        .child(label(text_, sans(13.0, 400.0), color))
+}
+
+/// The line between two groups of a menu.
+pub fn menu_line(p: &Pal, key: &str) -> El {
+    el().key(key).h(1.0).mx(10.0).my(4.0).fill(p.ring)
+}
+
+/// The box around a single-line text field: a hairline that takes the accent while the field
+/// has the focus, or the error colour while its value is wrong.
+pub fn field_box(p: &Pal, key: impl Into<String>, bad: bool) -> El {
+    row()
+        .key(key.into())
+        .w_full()
+        .h(32.0)
+        .center_y()
+        .radius(7.0)
+        .fill(p.bg)
+        .border(1.0, if bad { p.err } else { p.line })
+        .border_layout()
+        .focus_within_ring(1.5, -1.5, if bad { p.err } else { p.acc })
+}
+
 /// A square icon button: 28 by 28, radius 6, muted, ink on hover.
 pub fn icon_button(p: &Pal, key: &str, glyph: &'static Icon, size: f32, help: &str) -> El {
+    icon_toggle(p, key, glyph, size, help, false)
+}
+
+/// An icon button for a state of the note. The accent marks it as on.
+pub fn icon_toggle(p: &Pal, key: &str, glyph: &'static Icon, size: f32, help: &str, on: bool) -> El {
+    let (rest, near) = if on { (p.acc, p.acc) } else { (p.mute, p.ink) };
     row()
         .key(key)
         .size(28.0, 28.0)
         .center()
         .radius(6.0)
         .hover(p.hover)
+        .press(p.act)
         .hover_group()
         .label(help)
         .help(help)
-        .child(icon(glyph, size).color(p.mute).group_color(p.ink))
+        .child(icon(glyph, size).color(rest).group_color(near))
 }
 
-fn seg_shadow(on: bool) -> Vec<Shadow> {
-    if on { theme::seg_shadows().to_vec() } else { Vec::new() }
+fn seg_shadow(p: &Pal, on: bool) -> Vec<Shadow> {
+    if on { theme::seg_shadows(p).to_vec() } else { Vec::new() }
 }
 
 /// One button of a segmented control.
@@ -118,14 +182,13 @@ pub fn segmented(p: &Pal, key: &str, segs: Vec<Seg>, h: f32, pad_x: f32, radius:
             .center()
             .radius(radius)
             .fill(if on { p.bg } else { Color::TRANSPARENT })
+            .hover_group()
             .role("radio")
             .checked(on)
             .label(sg.label.clone())
             .on_press_tx(move |s: &mut App, tx| run(s, tx))
-            .child(label(sg.label, style, if on { p.ink } else { p.mute }));
-        for sh in seg_shadow(on) {
-            b = b.box_shadow(sh);
-        }
+            .child(label(sg.label, style, if on { p.ink } else { p.mute }).group_color(p.ink));
+        b = shadows(b, seg_shadow(p, on));
         r = r.child(b);
     }
     r
@@ -139,6 +202,25 @@ pub fn settings_seg(p: &Pal, key: &str, segs: Vec<Seg>) -> El {
 /// The settings segmented control in mono (MCP transport).
 pub fn settings_seg_mono(p: &Pal, key: &str, segs: Vec<Seg>) -> El {
     segmented(p, key, segs, 26.0, 12.0, 6.0, mono(12.0, 400.0), p.side, 8.0)
+}
+
+/// One choice of a row of chips: a folder, a region, an account type. The accent marks the ones
+/// that are on.
+pub fn choice(p: &Pal, key: impl Into<String>, text_: &str, on: bool) -> El {
+    row()
+        .key(key.into())
+        .h(28.0)
+        .px(11.0)
+        .center()
+        .radius(7.0)
+        .border(1.0, if on { p.acc } else { p.line })
+        .border_layout()
+        .hover(p.hover)
+        .press(p.act)
+        .hover_group()
+        .checked(on)
+        .label(text_)
+        .child(label(text_, mono(12.0, 400.0), if on { p.acc } else { p.ink2 }).group_color(if on { p.acc } else { p.ink }))
 }
 
 /// A 36 by 20 switch.
@@ -165,6 +247,7 @@ pub fn outline_button(p: &Pal, key: &str, text_: &str, h: f32, run: impl Fn(&mut
         .border(1.0, p.line)
         .border_layout()
         .hover(p.hover)
+        .press(p.act)
         .role("button")
         .label(text_)
         .on_press_tx(move |s: &mut App, tx| run(s, tx))
@@ -181,6 +264,7 @@ pub fn primary_button(p: &Pal, key: &str, text_: &str, h: f32, px: f32, size: f3
         .radius(8.0)
         .fill(p.button)
         .hover(p.button_hover)
+        .press(p.button_press())
         .role("button")
         .label(text_)
         .on_press_tx(move |s: &mut App, tx| run(s, tx))

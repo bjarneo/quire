@@ -5,6 +5,7 @@ mod lock;
 mod outline;
 mod palette;
 mod preview;
+pub mod scroll_bar;
 mod settings;
 mod settings_mcp;
 pub mod settings_sync;
@@ -75,6 +76,8 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let prev_head = preview_head(s, cx);
     let v = V { s, p, dark, vw, vh, trailing, prev_head };
     cx.caption_color(p.ink2);
+    cx.focus_ring(2.0, 1.0, p.acc.alpha(0.75));
+    cx.help_look(help_look(p));
 
     let focus = v.focus();
     let win_bg = if v.is_vault() && !focus { p.side } else { p.bg };
@@ -121,24 +124,47 @@ fn preview_head(s: &App, cx: &mut Cx<App>) -> usize {
     cur
 }
 
+/// The tooltips: a small card of the menus' surface. The shortcut follows the text in the
+/// type that every shortcut in the window has.
+fn help_look(p: &Pal) -> rune::HelpLook {
+    rune::HelpLook::system(p.dark)
+        .fill(p.raised)
+        .ink(p.ink)
+        .ring(1.0, p.ring)
+        .radius(7.0)
+        .padding(9.0, 5.0)
+        .font(theme::sans(12.0, 400.0))
+        .gap(7.0)
+        .delay(0.45)
+        .skip_delay(0.4)
+        .fade(0.12, 0.08, 0.97)
+        .shadows(theme::bar_shadows(p).into_iter().skip(1))
+        .keycaps(rune::Color::TRANSPARENT, p.mute, theme::mono(11.0, 400.0), false)
+        .keycap_shape(15.0, 0.0, 0.0, 4.0, 9.0)
+}
+
 fn notice(v: V, msg: &str) -> El {
     let p = v.p;
-    row()
+    widgets::floating(p, row(), theme::menu_shadows(p))
         .key("notice")
-        .pin(None, None, Some(16.0), Some(40.0))
+        .pin(None, None, Some(16.0), Some(45.0))
         .w(360.0)
         .items_start()
-        .gap(12.0)
-        .padding(12.0)
-        .radius(9.0)
-        .fill(p.bg)
-        .box_shadow(theme::menu_shadows()[0])
-        .box_shadow(theme::menu_shadows()[1])
+        .gap(14.0)
+        .py(12.0)
+        .pl(16.0)
+        .pr(14.0)
+        .radius(10.0)
         .paint_order(60)
-        .child(widgets::label(msg, theme::sans(12.5, 400.0).lh(18.0), p.err).wrap().grow(1.0).shrink())
+        .transition(rune::Transition::offset(0.0, 8.0).combined(rune::Transition::opacity()))
+        .child(widgets::label(msg, theme::sans(13.0, 400.0).lh(19.0), p.ink).wrap().grow(1.0).shrink())
         .child(
-            widgets::label("dismiss", theme::mono(11.0, 400.0), p.mute)
+            row()
                 .key("notice-x")
-                .on_press(|s: &mut App| s.notice = None),
+                .mt(1.0)
+                .hover_group()
+                .role("button")
+                .on_press(|s: &mut App| s.notice = None)
+                .child(widgets::label("dismiss", theme::mono(11.0, 400.0).lh(17.0), p.mute).group_color(p.ink)),
         )
 }

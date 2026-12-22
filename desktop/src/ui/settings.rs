@@ -1,9 +1,10 @@
 //! The settings sheet.
 
-use rune::{Color, El, ScrollSpec, Tx, col, el, icon, row, text};
+use rune::{Color, El, ScrollSpec, Tx, col, el, row, text};
 
 use super::V;
-use super::widgets::{CLOSE_THIN, label, outline_button, seg, settings_seg, switch};
+use super::scroll_bar::scroll_area;
+use super::widgets::{CLOSE_THIN, dialog_motion, icon_button, label, outline_button, seg, settings_seg, shadows, switch};
 use super::{settings_mcp, settings_sync};
 use crate::app::{App, SECS, Sec};
 use crate::keys::{k, mod_click};
@@ -12,7 +13,7 @@ use crate::theme::{self, EDITOR_FONTS, mono, sans};
 pub fn settings(v: V) -> El {
     let p = v.p;
     let s = v.s;
-    let mut nav = col().key("set-nav").w(190.0).h_full().gap(2.0).py(18.0).px(10.0).fill(p.side).child(text("settings").font(mono(11.0, 400.0)).color(p.mute).px(10.0).pb(10.0));
+    let mut nav = col().key("set-nav").w(nav_width(v)).h_full().gap(2.0).py(18.0).px(10.0).fill(p.side).child(text("settings").font(mono(11.0, 400.0)).color(p.mute).px(10.0).pb(10.0));
     for (id, lbl) in SECS {
         let on = s.set_sec == id;
         let mut tab = row().key(format!("nav-{lbl}"));
@@ -27,6 +28,8 @@ pub fn settings(v: V) -> El {
                 .center_y()
                 .radius(6.0)
                 .fill(if on { p.act } else { Color::TRANSPARENT })
+                .hover(if on { Color::TRANSPARENT } else { p.hover })
+                .press(if on { Color::TRANSPARENT } else { p.act })
                 .hover_group()
                 .role("tab")
                 .on_press(move |s: &mut App| s.set_sec = id)
@@ -38,24 +41,12 @@ pub fn settings(v: V) -> El {
         .key("set-head")
         .h(58.0)
         .w_full()
-        .pl(32.0)
+        .pl(gutter(v))
         .pr(16.0)
         .center_y()
         .justify_between()
         .child(label(title, sans(17.0, 600.0), p.ink))
-        .child(
-            row()
-                .key("set-close")
-                .size(28.0, 28.0)
-                .center()
-                .radius(6.0)
-                .hover(p.hover)
-                .hover_group()
-                .label("Close")
-                .help("Close")
-                .on_press(|s: &mut App| s.settings_open = false)
-                .child(icon(&CLOSE_THIN, 10.0).color(p.mute).group_color(p.ink)),
-        );
+        .child(icon_button(p, "set-close", &CLOSE_THIN, 10.0, "Close").help_keys(["Esc"]).on_press(|s: &mut App| s.settings_open = false));
     let body = match s.set_sec {
         Sec::Appearance => appearance(v),
         Sec::Editor => editor(v),
@@ -70,18 +61,20 @@ pub fn settings(v: V) -> El {
         .min_w(0.0)
         .h_full()
         .child(head)
-        .child(col().key("set-scroll").grow(1.0).min_h(0.0).w_full().scroll(ScrollSpec { stick_bottom: false }).child(col().key(format!("set-body-{title}")).w_full().px(32.0).pb(28.0).child(body)));
-    let [a, b] = theme::settings_shadows();
+        .child(scroll_area(
+            v,
+            "set-scroll",
+            col().scroll(ScrollSpec { stick_bottom: false }).scroll_edge_fade(24.0).scroll_margin(24.0).child(col().key(format!("set-body-{title}")).w_full().px(gutter(v)).pb(28.0).child(body)),
+        ));
     // The shadow sits on an outer box: a rounded clip would cut it off.
-    let panel = el()
+    let panel = shadows(el(), theme::settings_shadows(p))
         .key("settings-frame")
         .w_full()
         .max_w(780.0)
-        .h(580.0f32.min(v.vh - 48.0))
+        .h(640.0f32.min(v.vh - 48.0))
         .radius(12.0)
         .fill(p.bg)
-        .box_shadow(a)
-        .box_shadow(b)
+        .transition(dialog_motion())
         .child(
             row()
                 .key("settings")
@@ -105,9 +98,27 @@ pub fn settings(v: V) -> El {
         .child(panel)
 }
 
+/// Whether the window is so narrow that the page list and the margins get smaller.
+fn compact(v: V) -> bool {
+    v.vw < 748.0
+}
+
+fn nav_width(v: V) -> f32 {
+    if compact(v) { 150.0 } else { 190.0 }
+}
+
+fn gutter(v: V) -> f32 {
+    if compact(v) { 20.0 } else { 32.0 }
+}
+
 /// The width of the settings body, for grids that fit columns to it.
 pub fn body_width(v: V) -> f32 {
-    (v.vw - 48.0).min(780.0) - 190.0 - 64.0
+    (v.vw - 48.0).min(780.0) - nav_width(v) - 2.0 * gutter(v)
+}
+
+/// Whether a wide control goes under its text, because the body has no room for both in a row.
+pub fn stacked(v: V) -> bool {
+    body_width(v) < 430.0
 }
 
 /// A settings row: a title and description on the left, a control on the right.
@@ -118,6 +129,15 @@ pub fn row_(v: V, key: &str, title: &str, desc: Option<&str>, control: El) -> El
         left = left.child(desc_text(v, d));
     }
     row().key(key).w_full().gap(24.0).py(16.0).center_y().border_sides([1.0, 0.0, 0.0, 0.0], p.line).border_layout().child(left).child(control)
+}
+
+/// `row_` for a wide control. In a narrow window the control goes under the text.
+pub fn row_wide(v: V, key: &str, title: &str, desc: Option<&str>, control: El) -> El {
+    if stacked(v) {
+        block(v, key, title, desc).child(row().w_full().mt(12.0).child(control))
+    } else {
+        row_(v, key, title, desc, control)
+    }
 }
 
 pub fn desc_text(v: V, d: &str) -> El {
@@ -146,11 +166,11 @@ fn appearance(v: V) -> El {
     col()
         .key("appearance")
         .w_full()
-        .child(row_(v, "theme", "Mode", Some(mode_desc), settings_seg(v.p, "theme-seg", vec![theme_seg("light", "Light"), theme_seg("dark", "Dark"), theme_seg("system", "Match system")])))
+        .child(row_wide(v, "theme", "Mode", Some(mode_desc), settings_seg(v.p, "theme-seg", vec![theme_seg("light", "Light"), theme_seg("dark", "Dark"), theme_seg("system", "Match system")])))
         .child(theme_grid(v, false))
         .child(theme_grid(v, true))
         .child(accent_block(v))
-        .child(row_(v, "prev-font", "Preview typeface", Some("Used when reading a note in preview."), settings_seg(v.p, "prev-seg", vec![prev("serif", "Serif"), prev("sans", "Sans")])))
+        .child(row_wide(v, "prev-font", "Preview typeface", Some("Used when reading a note in preview."), settings_seg(v.p, "prev-seg", vec![prev("serif", "Serif"), prev("sans", "Sans")])))
 }
 
 /// The themes for light or dark mode as cards, each with a small picture of its colours.
@@ -163,7 +183,7 @@ fn theme_grid(v: V, dark: bool) -> El {
     if theme::omarchy().is_some() {
         items.push(("omarchy", "Omarchy"));
     }
-    let cols = if body_width(v) >= 640.0 { 4 } else { 3 };
+    let cols = (((body_width(v) + 10.0) / 140.0).floor() as usize).clamp(2, 4);
     let cw = ((body_width(v) - 10.0 * (cols as f32 - 1.0)) / cols as f32).floor();
     let slot = if dark { "dark" } else { "light" };
     let mut grid = col().key(format!("{slot}-themes")).w_full().gap(10.0).mt(14.0);
@@ -203,6 +223,7 @@ fn theme_grid(v: V, dark: bool) -> El {
                 .border(1.0, if on { p.acc } else { Color::TRANSPARENT })
                 .border_layout()
                 .hover(p.hover)
+                .press(p.act)
                 .role("radio")
                 .checked(on)
                 .label(name)
@@ -221,7 +242,7 @@ fn theme_grid(v: V, dark: bool) -> El {
                 .child(picture)
                 .child(label(name, sans(12.5, if on { 500.0 } else { 400.0 }), if on { p.ink } else { p.ink2 }).truncate());
             if on {
-                card = card.box_shadow(rune::Shadow { x: 0.0, y: 0.0, blur: 0.0, spread: 1.0, color: p.acc, inset: false });
+                card = card.box_shadow(theme::edge(p.acc));
             }
             r = r.child(card);
         }
@@ -303,7 +324,7 @@ fn accent_block(v: V) -> El {
 fn editor(v: V) -> El {
     let p = v.p;
     let set = v.s.settings();
-    let mut cards = row().key("font-cards").w_full().gap(10.0).mt(14.0);
+    let mut cards = if stacked(v) { col() } else { row() }.key("font-cards").w_full().gap(10.0).mt(14.0);
     for f in &EDITOR_FONTS {
         let on = set.font == f.id;
         let id = f.id;
@@ -330,7 +351,7 @@ fn editor(v: V) -> El {
             .child(label("## Field notes", rune::TextStyle::new(15.0, 400.0).family(f.family).lh(22.5), p.ink))
             .child(label("Rain until 14:00.", rune::TextStyle::new(13.0, 400.0).family(f.family).lh(19.5), p.ink2));
         if on {
-            b = b.box_shadow(rune::Shadow { x: 0.0, y: 0.0, blur: 0.0, spread: 1.0, color: p.acc, inset: false });
+            b = b.box_shadow(theme::edge(p.acc));
         }
         cards = cards.child(b);
     }
@@ -341,7 +362,8 @@ fn editor(v: V) -> El {
             .size(28.0, 26.0)
             .center()
             .radius(6.0)
-            .hover(p.bg)
+            .hover(p.hover)
+            .press(p.act)
             .role("button")
             .label(if d < 0 { "Smaller" } else { "Larger" })
             .on_press(move |s: &mut App| {
@@ -366,11 +388,11 @@ fn editor(v: V) -> El {
         .w_full()
         .child(block(v, "font", "Editor font", Some("Monospaced, so Markdown syntax lines up as you type.")).child(cards))
         .child(row_(v, "size", "Font size", None, size_ctl))
-        .child(row_(v, "width", "Line width", Some("Readable keeps lines to about 72 characters."), settings_seg(p, "width-seg", vec![width("readable", "Readable"), width("full", "Full width")])));
+        .child(row_wide(v, "width", "Line width", Some("Readable keeps lines to about 72 characters."), settings_seg(p, "width-seg", vec![width("readable", "Readable"), width("full", "Full width")])));
     type Get = fn(&crate::store::Settings) -> bool;
     type Set = fn(&mut crate::store::Settings);
     let toggles: [(&str, &str, &str, Get, Set); 5] = [
-        ("toolbar", "Formatting toolbar", "Buttons for bold, links, lists and images above the note.", |s| s.toolbar, |s| s.toolbar = !s.toolbar),
+        ("toolbar", "Formatting toolbar", "Buttons for bold, links, lists and images at the bottom of the note.", |s| s.toolbar, |s| s.toolbar = !s.toolbar),
         ("spell", "Spell check", "Underline misspelled words while you type.", |s| s.spellcheck, |s| s.spellcheck = !s.spellcheck),
         ("lists", "Continue lists", "Pressing Enter in a list starts the next item.", |s| s.continue_lists, |s| s.continue_lists = !s.continue_lists),
         ("dim", "Dim other paragraphs in focus mode", "Only the paragraph you are writing stays at full strength.", |s| s.dim_focus, |s| s.dim_focus = !s.dim_focus),
@@ -410,25 +432,7 @@ fn files(v: V) -> El {
     list.extend(s.folder_list().into_iter().map(|f| (f.clone(), format!("{f}/"))));
     for (i, (val, lbl)) in list.into_iter().enumerate() {
         let on = cur == val;
-        let mut b = row()
-            .key(format!("nf-{i}"))
-            .h(28.0)
-            .px(12.0)
-            .center()
-            .radius(7.0)
-            .border(1.0, p.line)
-            .border_layout()
-            .fill(if on { p.bg } else { Color::TRANSPARENT })
-            .role("radio")
-            .checked(on)
-            .on_press(move |s: &mut App| s.settings_mut().new_folder = val.clone())
-            .child(label(lbl, mono(12.0, 400.0), if on { p.ink } else { p.mute }));
-        if on {
-            for sh in theme::seg_shadows() {
-                b = b.box_shadow(sh);
-            }
-        }
-        opts = opts.child(b);
+        opts = opts.child(super::widgets::choice(p, format!("nf-{i}"), &lbl, on).role("radio").on_press(move |s: &mut App| s.settings_mut().new_folder = val.clone()));
     }
     let upd = s.settings().update_links;
     col()
@@ -469,45 +473,51 @@ fn updates(v: V) -> El {
             let u = s.settings().check_updates;
             s.settings_mut().check_updates = !u;
         }));
-    row_(v, "updates", "Check for updates", Some(&desc), control)
+    row_wide(v, "updates", "Check for updates", Some(&desc), control)
 }
 
+/// Every shortcut, in the order you meet them: the notes, the view, the writing.
 fn keys(v: V) -> El {
     let p = v.p;
-    let rows: [(&str, &[&str]); 12] = [
+    type Row = (&'static str, &'static [&'static str]);
+    const NOTES: &[Row] = &[
         ("Quick switcher", &["Mod", "O"]),
         ("Command palette", &["Mod", "P"]),
         ("New note", &["Mod", "N"]),
-        ("Source / preview", &["Mod", "E"]),
         ("Search all notes", &["Mod", "Shift", "F"]),
+    ];
+    const VIEW: &[Row] = &[
+        ("Source / preview", &["Mod", "E"]),
         ("Focus mode", &["Mod", "."]),
         ("Toggle sidebar", &["Mod", "\\"]),
         ("Settings", &["Mod", ","]),
-        ("Bold", &["Mod", "B"]),
-        ("Italic", &["Mod", "I"]),
-        ("Link", &["Mod", "K"]),
-        ("Insert an image", &["Mod", "Shift", "I"]),
     ];
+    const WRITING: &[Row] = &[("Bold", &["Mod", "B"]), ("Italic", &["Mod", "I"]), ("Link", &["Mod", "K"]), ("Insert an image", &["Mod", "Shift", "I"])];
+    let line = |key: String, l: &str, kb: String, first: bool| {
+        let r = row()
+            .key(key)
+            .w_full()
+            .gap(16.0)
+            .py(10.0)
+            .center_y()
+            .justify_between()
+            .child(label(l, sans(13.5, 400.0), p.ink))
+            .child(super::widgets::padded(kb, mono(11.5, 400.0), p.ink2, 7.0, 2.0, 2.0).radius(5.0).fill(p.bg).border_sides([1.0, 1.0, 2.0, 1.0], p.line).border_layout());
+        if first { r } else { r.border_sides([1.0, 0.0, 0.0, 0.0], p.line).border_layout() }
+    };
     let mut c = col().key("keys").w_full();
-    let mut all: Vec<(String, String)> = rows.iter().map(|(l, ks)| (l.to_string(), k(ks))).collect();
-    if !cfg!(target_os = "macos") {
-        all.push(("Quit".into(), k(&["Mod", "Q"])));
-    }
-    all.push(("Follow a [[link]]".into(), mod_click()));
-    for (i, (l, kb)) in all.into_iter().enumerate() {
-        c = c.child(
-            row()
-                .key(format!("key-{i}"))
-                .w_full()
-                .gap(16.0)
-                .py(11.0)
-                .center_y()
-                .justify_between()
-                .border_sides([1.0, 0.0, 0.0, 0.0], p.line)
-                .border_layout()
-                .child(label(l, sans(13.5, 400.0), p.ink))
-                .child(super::widgets::padded(kb, mono(11.5, 400.0), p.ink2, 7.0, 2.0, 2.0).radius(5.0).fill(p.bg).border_sides([1.0, 1.0, 2.0, 1.0], p.line).border_layout()),
-        );
+    for (g, (name, rows)) in [("notes", NOTES), ("view", VIEW), ("writing", WRITING)].into_iter().enumerate() {
+        let mut all: Vec<(&str, String)> = rows.iter().map(|(l, ks)| (*l, k(ks))).collect();
+        if g == 0 {
+            all.push(("Follow a [[link]]", mod_click()));
+        }
+        if g == 1 && !cfg!(target_os = "macos") {
+            all.push(("Quit", k(&["Mod", "Q"])));
+        }
+        c = c.child(label(name, mono(11.0, 400.0), p.mute).pt(if g == 0 { 2.0 } else { 26.0 }).pb(4.0));
+        for (i, (l, kb)) in all.into_iter().enumerate() {
+            c = c.child(line(format!("key-{name}-{i}"), l, kb, i == 0));
+        }
     }
     c
 }

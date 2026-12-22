@@ -156,6 +156,8 @@ pub struct App {
     pub lock_dialog: Option<String>,
     /// Why the last unlock failed.
     pub unlock_error: Option<String>,
+    /// The scroll bars (`ui/scroll_bar.rs`).
+    pub bars: crate::ui::scroll_bar::Bars,
 }
 
 /// A locked note while it is open.
@@ -226,6 +228,7 @@ pub fn init() -> App {
         unlocked: HashMap::new(),
         lock_dialog: None,
         unlock_error: None,
+        bars: Default::default(),
     };
     crate::theme::reload_omarchy();
     crate::update::clean_up();

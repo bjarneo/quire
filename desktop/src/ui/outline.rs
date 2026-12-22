@@ -4,11 +4,16 @@ use rune::{Color, El, ScrollSpec, col, el, row, text};
 
 use super::V;
 use super::editor::{group, link_at_caret};
+use super::scroll_bar::scroll_area;
 use super::widgets::label;
 use crate::app::{App, Mode};
 use crate::keys::mod_click;
 use crate::md;
 use crate::theme::{mono, sans};
+
+/// Where every text of the panel starts, inside a row: the labels, the top headings and the
+/// notes that link here. The dot of the current heading hangs to the left of it.
+const TEXT_AT: f32 = 14.0;
 
 pub fn outline(v: V) -> El {
     let p = v.p;
@@ -25,31 +30,32 @@ pub fn outline(v: V) -> El {
         Some(v.prev_head.min(heads.len() - 1))
     };
     let min_lv = heads.iter().map(|h| h.level).min().unwrap_or(6);
-    let mut c = col().key("outline-list").w_full().pt(24.0).px(10.0).pb(24.0).child(text("outline").font(mono(11.0, 400.0)).color(p.mute).px(10.0).pb(8.0));
+    let mut c = col().key("outline-list").w_full().pt(24.0).px(10.0).pb(24.0).child(text("outline").font(mono(11.0, 400.0)).color(p.mute).px(TEXT_AT).pb(8.0));
     for (i, h) in heads.iter().enumerate() {
         let on = cur == Some(i);
         let line = h.line;
+        let left = TEXT_AT + (h.level - min_lv) as f32 * 14.0;
         c = c.child(
             row()
                 .key(format!("ol-{i}"))
-                .gap(8.0)
-                .pt(4.0)
-                .pb(4.0)
+                .py(4.0)
                 .pr(8.0)
-                .pl(8.0 + (h.level - min_lv) as f32 * 14.0)
+                .pl(left)
                 .center_y()
                 .radius(6.0)
                 .hover(p.hover)
+                .press(p.act)
+                .hover_group()
                 .role("button")
                 .on_press_tx(move |s: &mut App, tx| s.jump(line, tx))
-                .child(el().key("dot").size(5.0, 5.0).radius(2.5).fill(if on { p.acc } else { Color::TRANSPARENT }))
-                .child(text(h.text.clone()).font(sans(13.0, if on { 500.0 } else { 400.0 }).lh(13.0 * 1.35)).color(if on { p.ink } else { p.ink2 }).truncate().shrink().min_w(0.0)),
+                .child(el().key("dot").size(5.0, 5.0).radius(2.5).fill(if on { p.acc } else { Color::TRANSPARENT }).absolute(left - 10.0, 10.5))
+                .child(text(h.text.clone()).font(sans(13.0, if on { 500.0 } else { 400.0 }).lh(13.0 * 1.35)).color(if on { p.ink } else { p.ink2 }).group_color(p.ink).truncate().shrink().min_w(0.0)),
         );
     }
     if heads.is_empty() {
-        c = c.child(label("No headings in this note.", sans(12.5, 400.0), p.mute).py(2.0).px(10.0));
+        c = c.child(label("No headings in this note.", sans(12.5, 400.0), p.mute).py(2.0).px(TEXT_AT));
     }
-    c = c.child(text("linked from").font(mono(11.0, 400.0)).color(p.mute).pt(26.0).px(10.0).pb(8.0));
+    c = c.child(text("linked from").font(mono(11.0, 400.0)).color(p.mute).pt(26.0).px(TEXT_AT).pb(8.0));
     let mut back = s.active.as_ref().map(|a| md::backlinks(s.files(), a)).unwrap_or_default();
     if let Some(vault) = &s.vault {
         back.sort_by_key(|(p, _)| (vault.born.get(p).copied().unwrap_or(u128::MAX), p.clone()));
@@ -64,9 +70,10 @@ pub fn outline(v: V) -> El {
                 .key(format!("bl-{i}"))
                 .gap(8.0)
                 .py(4.0)
-                .px(10.0)
+                .px(TEXT_AT)
                 .radius(6.0)
                 .hover(p.hover)
+                .press(p.act)
                 .hover_group()
                 .role("button")
                 .on_press_tx(move |s: &mut App, tx| s.open_file(&path, None, tx))
@@ -75,9 +82,10 @@ pub fn outline(v: V) -> El {
         );
     }
     if back.is_empty() {
-        c = c.child(text("No notes link here yet.").font(sans(12.5, 400.0).lh(12.5 * 1.45)).color(p.mute).py(2.0).px(10.0));
+        c = c.child(text("No notes link here yet.").font(sans(12.5, 400.0).lh(12.5 * 1.45)).color(p.mute).py(2.0).px(TEXT_AT));
     }
-    col().key("outline").w(236.0).h_full().min_h(0.0).border_sides([0.0, 0.0, 0.0, 1.0], p.line).border_layout().scroll(ScrollSpec { stick_bottom: false }).child(c)
+    let list = scroll_area(v, "outline-scroll", col().scroll(ScrollSpec { stick_bottom: false }).scroll_edge_fade(20.0).child(c));
+    col().key("outline").w(236.0).h_full().min_h(0.0).border_sides([0.0, 0.0, 0.0, 1.0], p.line).border_layout().child(list)
 }
 
 pub fn status(v: V) -> El {
@@ -92,7 +100,11 @@ pub fn status(v: V) -> El {
     let sel = &doc[a..b];
     let style = mono(11.5, 400.0);
     let preview = s.mode == Mode::Preview;
-    let pos_label = if preview {
+    // The text of a locked note is sealed, so it has no place and no words to show.
+    let locked = s.active.as_deref().is_some_and(|a| s.note_locked(a));
+    let pos_label = if locked {
+        "locked".to_string()
+    } else if preview {
         "preview".to_string()
     } else if !sel.is_empty() {
         format!("{} selected", group(sel.chars().count()))
@@ -113,7 +125,14 @@ pub fn status(v: V) -> El {
             r = r.child(text(format!("{}{verb}{t}”", mod_click())).font(style).color(p.acc).truncate().shrink().min_w(0.0));
         }
     }
-    r = r.child(el().grow(1.0)).child(label(word_label, style, p.mute)).child(label(read, style, p.mute));
+    r = r.child(el().grow(1.0));
+    if !locked {
+        r = r.child(label(word_label, style, p.mute));
+    }
+    // An empty note has nothing to read.
+    if wc > 0 {
+        r = r.child(label(read, style, p.mute));
+    }
     if let Some((lbl, busy, failed)) = s.sync_label() {
         let dot = if failed { p.err } else if busy { p.acc } else { p.mark };
         let mut sync = row()
@@ -124,7 +143,10 @@ pub fn status(v: V) -> El {
                 s.set_sec = crate::app::Sec::Sync;
             })
             .gap(6.0)
-            .center_y().child(el().size(6.0, 6.0).radius(3.0).fill(dot)).child(label(lbl, style, if failed { p.err } else { p.mute }));
+            .center_y()
+            .hover_group()
+            .child(el().size(6.0, 6.0).radius(3.0).fill(dot))
+            .child(label(lbl, style, if failed { p.err } else { p.mute }).group_color(if failed { p.err } else { p.ink }));
         if let Some(e) = &s.sync.error {
             sync = sync.help(e.clone());
         }

@@ -4,8 +4,8 @@
 use rune::{Color, El, TextEdit, col, row, text, text_input};
 
 use super::V;
-use super::settings::{block, body_width, desc_text, row_};
-use super::widgets::{label, primary_button, seg, settings_seg, switch};
+use super::settings::{block, body_width, desc_text, row_, row_wide};
+use super::widgets::{choice, field_box, label, primary_button, seg, settings_seg, switch};
 use crate::app::{App, SyncStatus};
 use crate::theme::{self, mono, sans};
 
@@ -243,6 +243,8 @@ pub fn sync(v: V) -> El {
             .fill(p.bg)
             .border(1.0, if on { p.acc } else { p.line })
             .border_layout()
+            .hover(p.hover)
+            .press(p.act)
             .role("radio")
             .checked(on)
             .label(pv.name)
@@ -256,7 +258,7 @@ pub fn sync(v: V) -> El {
             .child(text(pv.name).font(sans(13.0, 500.0)).color(p.ink).truncate().max_w(card_w - 26.0))
             .child(text(pv.kind).font(mono(10.5, 400.0)).color(if on { p.acc } else { p.mute }).truncate().max_w(card_w - 26.0));
         if on {
-            card = card.box_shadow(rune::Shadow { x: 0.0, y: 0.0, blur: 0.0, spread: 1.0, color: p.acc, inset: false });
+            card = card.box_shadow(theme::edge(p.acc));
         }
         line = line.child(card);
     }
@@ -296,7 +298,7 @@ pub fn sync(v: V) -> El {
     }
     c = c.child(col().key("provider-form").w_full().pt(16.0).pb(18.0).border_sides([1.0, 0.0, 0.0, 0.0], p.line).border_layout().child(label(pv.full, sans(14.0, 500.0), p.ink)).child(form));
     let when = |id: &'static str, l: &str| seg(l, sy.when == id, move |s, _| s.settings_mut().sync.when = id.into());
-    c = c.child(row_(v, "when", "When to sync", Some("On save uploads a note a moment after you stop typing."), settings_seg(p, "when-seg", vec![when("save", "On save"), when("interval", "Every 5 min"), when("manual", "Manually")])));
+    c = c.child(row_wide(v, "when", "When to sync", Some("On save uploads a note a moment after you stop typing."), settings_seg(p, "when-seg", vec![when("save", "On save"), when("interval", "Every 5 min"), when("manual", "Manually")])));
     let enc = sy.encrypt;
     c = c.child(row_(
         v,
@@ -388,20 +390,7 @@ fn field(v: V, pid: &str, fd: &Field, bad: bool) -> El {
             for (i, (ov, ol)) in fd.opts.iter().enumerate() {
                 let on = value == *ov;
                 let ov = *ov;
-                r = r.child(
-                    row()
-                        .key(format!("o-{i}"))
-                        .h(28.0)
-                        .px(10.0)
-                        .center()
-                        .radius(7.0)
-                        .border(1.0, if on { p.acc } else { p.line })
-                        .border_layout()
-                        .role("radio")
-                        .checked(on)
-                        .on_press(move |s: &mut App| set_cfg(s, key, ov.into()))
-                        .child(label(*ol, mono(11.5, 400.0), if on { p.acc } else { p.ink2 })),
-                );
+                r = r.child(choice(p, format!("o-{i}"), ol, on).role("radio").on_press(move |s: &mut App| set_cfg(s, key, ov.into())));
             }
             c = c.child(r);
         }
@@ -420,13 +409,14 @@ fn field(v: V, pid: &str, fd: &Field, bad: bool) -> El {
                     .fill(p.bg)
                     .border(1.0, if bad { p.err } else { p.line })
                     .border_layout()
+                    .focus_within_ring(1.5, -1.5, if bad { p.err } else { p.acc })
                     .scroll(rune::ScrollSpec { stick_bottom: false })
                     .child(
                         text_input(&edit, mono(11.5, 400.0).lh(11.5 * 1.5))
                             .key(fk.clone())
                             .w_full()
                             .color(p.ink)
-                            .placeholder(fd.ph, theme::hex("#9a9184"))
+                            .placeholder(fd.ph, p.mute)
                             .caret(p.ink, p.sel)
                             .on_edit(move |s: &mut App| s.field(&fk, || init.clone()))
                             .on_submit(|s: &mut App, _| {
@@ -458,15 +448,7 @@ pub fn text_box(v: V, fk: &str, value: String, ph: &'static str, secret: bool, b
     let fk_edit = fk.to_string();
     let fk_change = fk.to_string();
     let init = value.clone();
-    let mut b = row()
-        .key(format!("box-{fk}"))
-        .w_full()
-        .h(32.0)
-        .center_y()
-        .radius(7.0)
-        .fill(p.bg)
-        .border(1.0, if bad { p.err } else { p.line })
-        .border_layout()
+    let mut b = field_box(p, format!("box-{fk}"), bad)
         .clip_rounded(7.0)
         .child(
             text_input(&edit, mono(12.5, 400.0))
@@ -476,7 +458,7 @@ pub fn text_box(v: V, fk: &str, value: String, ph: &'static str, secret: bool, b
                 .min_w(0.0)
                 .px(10.0)
                 .color(p.ink)
-                .placeholder(ph, theme::hex("#9a9184"))
+                .placeholder(ph, p.mute)
                 .caret(p.ink, p.sel)
                 .on_edit(move |s: &mut App| s.field(&fk_edit, || init.clone()))
                 .on_input_change(move |s: &mut App, _| {
@@ -497,6 +479,7 @@ pub fn text_box(v: V, fk: &str, value: String, ph: &'static str, secret: bool, b
                 .center()
                 .border_sides([0.0, 0.0, 0.0, 1.0], p.line)
                 .border_layout()
+                .hover(p.hover)
                 .hover_group()
                 .role("button")
                 .on_press(move |s: &mut App| {
