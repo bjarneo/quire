@@ -527,12 +527,23 @@ fn replace_file(path: &Path, bytes: &[u8], private: bool) -> std::io::Result<()>
         f.write_all(bytes)?;
         // The bytes reach the disk before the name does. After a power cut the file is the old
         // one or the new one, not an empty one.
-        f.sync_all()?;
+        flushed(f.sync_all())?;
         std::fs::rename(&tmp, path)
     };
     write().inspect_err(|_| {
         let _ = std::fs::remove_file(&tmp);
     })
+}
+
+/// Some drives refuse the flush, such as a network drive on macOS. The bytes are written there all
+/// the same, so only a full or a broken drive stops the save.
+fn flushed(r: std::io::Result<()>) -> std::io::Result<()> {
+    use std::io::ErrorKind::{QuotaExceeded, StorageFull};
+    const EIO: i32 = 5;
+    match r {
+        Err(e) if matches!(e.kind(), StorageFull | QuotaExceeded) || cfg!(unix) && e.raw_os_error() == Some(EIO) => Err(e),
+        _ => Ok(()),
+    }
 }
 
 /// Writes a note atomically. A file with `\r\n` line ends or a byte order mark keeps them.
@@ -665,6 +676,20 @@ pub fn write_sample(root: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The refusals are 22 and 95 on Linux, and 22, 25 and 45 on macOS.
+    #[cfg(unix)]
+    #[test]
+    fn a_drive_that_refuses_the_flush_takes_the_save() {
+        let flush = |code| flushed(Err(std::io::Error::from_raw_os_error(code)));
+        for code in [22, 25, 45, 95] {
+            flush(code).unwrap();
+        }
+        // A broken drive and a full one did not take the bytes.
+        for code in [5, 28] {
+            flush(code).unwrap_err();
+        }
+    }
 
     #[test]
     fn a_deleted_folder_moves_to_the_trash_with_its_files() {
