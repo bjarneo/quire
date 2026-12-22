@@ -36,6 +36,13 @@ jobs:
         with:
           ref: ${{ github.event.inputs.tag || github.ref }}
 
+      # Quire compares its own version with the tag of the latest release. When they differ, the
+      # app offers the same update again after each update.
+      - name: Check that the tag has the version of the app
+        run: |
+          grep -q "^version = \"${TAG#v}\"" Cargo.toml \
+            || { echo "::error::The tag is $TAG, but Cargo.toml has another version."; exit 1; }
+
       - name: Install Linux build packages
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libdbus-1-dev pkg-config
@@ -53,10 +60,11 @@ jobs:
         run: |
           V="${TAG#v}"
           D="quire-$V-linux-x86_64"
-          mkdir -p "$D/icons"
+          mkdir -p "$D/icons" "$D/licenses"
           cp target/release/quire packaging/quire.desktop packaging/linux/install.sh "$D/"
           cp packaging/quire.svg packaging/quire-16.svg "$D/icons/"
           cp ../LICENSE "$D/"
+          cp ../assets/fonts/OFL-*.txt "$D/licenses/"
           tar czf "../$D.tar.gz" "$D"
           echo "ASSET=$D.tar.gz" >> "$GITHUB_ENV"
 
@@ -65,10 +73,11 @@ jobs:
         run: |
           V="${TAG#v}"
           A=Quire.app
-          mkdir -p "$A/Contents/MacOS" "$A/Contents/Resources"
+          mkdir -p "$A/Contents/MacOS" "$A/Contents/Resources/licenses"
           cp target/release/quire "$A/Contents/MacOS/quire"
           iconutil -c icns packaging/macos/quire.iconset -o "$A/Contents/Resources/quire.icns"
           sed "s/@VERSION@/$V/g" packaging/macos/Info.plist > "$A/Contents/Info.plist"
+          cp ../LICENSE ../assets/fonts/OFL-*.txt "$A/Contents/Resources/licenses/"
           # An ad-hoc signature, so the app runs on Apple silicon. It is not notarized.
           codesign --force --deep --sign - "$A"
           ditto -c -k --keepParent "$A" "../quire-$V-macos-arm64.zip"
@@ -79,9 +88,10 @@ jobs:
         run: |
           V="${TAG#v}"
           D="quire-$V-windows-x86_64"
-          mkdir -p "$D"
+          mkdir -p "$D/licenses"
           cp target/release/quire.exe "$D/"
           cp ../LICENSE "$D/LICENSE.txt"
+          cp ../assets/fonts/OFL-*.txt "$D/licenses/"
           7z a "../$D.zip" "$D" > /dev/null
           echo "ASSET=$D.zip" >> "$GITHUB_ENV"
 

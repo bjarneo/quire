@@ -24,23 +24,25 @@ Each note is a <code>.md</code> file on your disk, so any other app can open it.
 
 ## What you get
 
-Quire opens a folder and edits the Markdown files in it. There is no database, no import step and no lock-in.
+Quire opens a folder and edits the Markdown files in it. There is no database and no import step.
 
-- **Write in Markdown.** Source mode highlights the syntax as you type, in a monospaced font. `Ctrl+E` switches to a preview that reads like a printed page.
-- **Make tables.** Write a table in GitHub Markdown, with a `| --- |` row under the header. The preview shows it with its columns aligned. Colons in that row align a column left, center or right. A table that is too wide scrolls sideways.
-- **Format with a click.** A floating toolbar at the bottom of the note stays in view while you scroll. It makes text bold, italic or struck through, adds headings, links, lists, tasks, quotes and code, and inserts images. `Ctrl+B`, `Ctrl+I` and `Ctrl+K` work too. Settings, Editor can hide it.
-- **Dictate.** The microphone button in the toolbar starts the dictation of your system, and the words go in at the caret. macOS uses its own dictation. Omarchy runs `omarchy-dictation` with the backend from Setup, Defaults, Dictation. Android opens the voice input of the phone. Other systems show no button.
-- **Lock a note.** The lock button in the toolbar encrypts a note with its own password. A locked note shows nothing until you enter the password, and it syncs encrypted.
-- **Paste from anywhere.** Formatted text from a web page or a document pastes as Markdown, with its headings, lists, links and emphasis. A web address pasted over selected text makes a link.
+- **Write in Markdown.** Source mode highlights the syntax as you type, in a monospaced font. `Ctrl+E` switches between source and a rendered preview.
+- **Make tables.** Write a table in GitHub Markdown, with a `| --- |` row under the header. The preview shows it with its columns aligned. Colons in that row align a column left, centre or right. A table that is too wide scrolls sideways.
+- **Format with a click.** A floating toolbar at the bottom of the note stays in view while you scroll. It makes text bold, italic or struck through. It also adds headings, links, lists, tasks, quotes, code and images. `Ctrl+B`, `Ctrl+I` and `Ctrl+K` make bold text, italic text and a link. To hide the toolbar on the desktop, turn off **Formatting toolbar** in **Settings > Editor**.
+- **Dictate.** The microphone button in the toolbar starts dictation, and the words go in at the caret. On macOS, it starts the dictation of the system. On Omarchy, it runs `omarchy-dictation` with the backend from **Setup > Defaults > Dictation**. On Android, it opens the voice input of the phone. Other systems show no button.
+- **Lock a note.** The lock button in the toolbar encrypts a note with its own password. A locked note shows no text until you enter the password, and it syncs encrypted.
+- **Paste as Markdown.** Formatted text from a web page or a document becomes Markdown, with its headings, lists, links and emphasis. A web address pasted over selected text makes a link.
 - **Add images.** Drag an image onto a note, paste one, or use the image button in the toolbar. Quire copies it into `attachments/` and links it. The preview shows `![alt](path)` and `![[name.png]]` images, and web images too.
-- **Link notes.** Write `[[Note name]]` and `Ctrl`-click to follow it. A link to a missing note creates the note. Renaming a note rewrites the links to it.
-- **Find anything.** `Ctrl+O` opens any note by a fuzzy name. `Ctrl+P` runs any command. `Ctrl+Shift+F` searches every note. Tags (`#idea`) get their own list.
-- **Keep folders tidy.** Make folders in the file tree, drag notes into them, and use the `+` on a folder to make a note there. To delete a folder, right-click it. The folder moves to `.trash` with its files. To keep a note at the top of the tree, right-click it and select **Pin**. Pins sync with the notes. In the quick switcher, `Drafts/Idea` makes the note in `Drafts`.
+- **Link notes.** Write `[[Note name]]`, and `Ctrl`-click the link to follow it. A link to a missing note creates the note. When you rename a note, Quire rewrites the links to it.
+- **Find notes and commands.** `Ctrl+O` opens a note when you type letters of its name. `Ctrl+P` runs any command. `Ctrl+Shift+F` searches every note. Tags, such as `#idea`, have their own list.
+- **Sort notes into folders.** Make folders in the file tree, drag notes into them, and use the `+` on a folder to make a note there. To delete a folder, right-click it. The folder moves to `.trash` with its files. In the quick switcher, `Drafts/Idea` makes the note in `Drafts`.
+- **Pin notes.** To keep a note at the top of the tree, right-click it and select **Pin**. Pins sync with the notes.
+- **Keep a journal.** **Open today's journal entry** in the command palette makes a note for today in the folder `Journal`.
 - **Sync your devices.** Keep a notes folder the same on your computers and your phone, through object storage that you control, with optional encryption.
 - **Focus.** `Ctrl+.` or the focus button hides everything but the text, dims the other paragraphs and keeps the line you type near the middle.
-- **Look at home.** Pick a theme for light mode and one for dark mode from 14 themes, such as White, Black, Nord, Gruvbox, Catppuccin, Tokyo Night, Rosé Pine and Solarized. Pick an accent colour, or type any hex value. "Match system" switches between your two themes. On Omarchy, your Omarchy theme is one of the choices.
-- **Stay up to date.** When a new release is out, an **Update** button shows at the top right. Select it, and Quire installs the new version and restarts. This works on Linux, macOS, Windows and Android.
-- **Work with AI tools.** A built-in MCP server lets Claude Desktop, Cursor and other MCP clients read and search your notes.
+- **Pick your themes.** Pick one theme for light mode and one for dark mode. There are 14, such as White, Black, Nord, Gruvbox, Catppuccin, Tokyo Night, Rosé Pine and Solarized. Pick an accent colour, or type any hex value. **Match system** switches between your two themes. On Omarchy, your Omarchy theme is one of the choices.
+- **Update in the app.** When a new release is out, an **Update** button shows at the top right. On Linux, macOS and Windows, select it, and Quire installs the new version and restarts. On Android, the button downloads the new version and opens the system installer.
+- **Work with AI tools.** The desktop app has an MCP server, so Claude Desktop, Cursor and other MCP clients can read and search your notes.
 
 <table>
   <tr>
@@ -63,7 +65,7 @@ Quire opens a folder and edits the Markdown files in it. There is no database, n
 
 ### On your phone
 
-The Android app is the same editor for a phone: one pane, a drawer for the files, and tabs for open notes.
+The Android app is the same editor for a phone. It has one pane, a drawer for the files, and tabs for open notes.
 
 <p align="center">
   <img src="site/assets/phone-editor.png" width="250" alt="Quire on Android with a note in source mode and the Markdown toolbar above the keyboard.">
@@ -78,15 +80,15 @@ Download the build for your system from the [latest release](https://github.com/
 | System | File |
 | --- | --- |
 | Linux, x86-64 | `quire-<version>-linux-x86_64.tar.gz`. Unpack it and run `./install.sh`. |
-| macOS, Apple silicon | `quire-<version>-macos-arm64.zip`. The app is not notarized, so right-click it and choose **Open** the first time. |
+| macOS, Apple silicon | `quire-<version>-macos-arm64.zip`. The app is not notarized, so macOS blocks the first start. Go to **System Settings > Privacy & Security** and select **Open Anyway**. |
 | Windows, x86-64 | `quire-<version>-windows-x86_64.zip`. The app is not signed, so SmartScreen can warn you. |
 | Android 8.0 and later | `quire-<version>-android.apk` |
 
 Quire is pre-release. To build it yourself, follow the steps below.
 
-### Desktop (Linux)
+### Desktop on Linux
 
-You need Rust and, on Linux, the `libxkbcommon` and `wayland` development packages. `rustup` installs the pinned toolchain on the first build.
+You need Rust and a C compiler. `rustup` installs the pinned toolchain on the first build.
 
 ```sh
 git clone https://github.com/bjarneo/quire
@@ -99,7 +101,7 @@ The desktop app is built with [Rune](https://github.com/anomalyco/rune), a GPU-r
 
 ### Android
 
-You need JDK 21 and the Android SDK.
+You need JDK 17 or later and the Android SDK.
 
 ```sh
 cd quire/android
@@ -111,7 +113,7 @@ See [`android/README.md`](android/README.md).
 
 ## Use it with your AI tools
 
-Turn on the server in Settings, MCP. Then paste the client configuration from that page into your AI app. With the stdio transport, the AI app starts Quire's helper itself:
+The desktop app has an MCP server. The Android app has none. Turn on the server in **Settings > MCP**. Then paste the client configuration from that page into your AI app. With the stdio transport, the AI app starts Quire's helper itself:
 
 ```json
 {
@@ -121,18 +123,20 @@ Turn on the server in Settings, MCP. Then paste the client configuration from th
 }
 ```
 
-Access is read-only by default. Each tool has its own switch, and hidden folders stay out of listings and search. The HTTP transport serves `http://127.0.0.1:3917/mcp` while the app is open and needs the access token from Settings.
+Access is read-only by default. Each tool has its own switch, and hidden folders stay out of listings and search. The HTTP transport serves `http://127.0.0.1:3917/mcp` while the app is open and needs the access token from the same page.
+
+To let an AI app create and change notes, select **Read & write** and turn off **Ask before changes**. The tools that rename and delete notes are off until you turn them on.
 
 ## Sync your devices
 
 Quire keeps a copy of your notes in object storage that you control. The desktop and Android apps use the same format, so a note you write on one device opens on the other.
 
 1. Make a bucket at your provider and an access key for it.
-2. Open Settings, Sync & backup, and select the provider.
+2. Open **Settings > Sync & backup** and select the provider.
 3. Fill in the bucket and the key.
 4. Select **Test connection**. Sync starts when the test passes.
 
-Quire works with Amazon S3, Hetzner, Azure Blob Storage, Google Cloud Storage, Cloudflare R2, Backblaze B2, DigitalOcean Spaces, Wasabi, Scaleway, OVHcloud and any other S3-compatible server, such as MinIO.
+Quire works with Amazon S3, Hetzner, Azure Blob Storage, Google Cloud Storage, Cloudflare R2 and Backblaze B2. It also works with DigitalOcean Spaces, Wasabi, Scaleway, OVHcloud and any other S3-compatible server, such as MinIO.
 
 - **Encrypt before upload** encrypts each note with AES-256-GCM before upload. The key comes from your passphrase, so the provider stores neither note names nor note text. If you lose the passphrase, nobody can open the remote copy.
 - **When to sync** is **On save**, **Every 5 min** or **Manually**. **Sync now** is also in the command palette.
@@ -146,7 +150,7 @@ Each notes folder syncs to its own remote folder, `quire/<folder name>/` unless 
 
 ## Not in this version
 
-- With "Ask before changes" on, MCP tools that write return an error, because there is no approval prompt yet.
+- With **Ask before changes** on, MCP tools that write return an error, because there is no approval prompt yet.
 - The macOS and Windows builds come from CI and are not tested on those systems yet.
 - On Android, a paste from the context menu inserts no image, and SVG images do not show in the preview.
 

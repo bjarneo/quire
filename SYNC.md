@@ -26,9 +26,10 @@ between two devices, give it the same prefix on both.
 | `objects/<name>.bin` | The sealed text of one note or the sealed bytes of one image, for an encrypted folder. |
 
 A note path is relative to the notes folder and uses `/` between folders. Notes are the files
-that end in `.md`. Images sync too: the files that end in `.png`, `.jpg`, `.jpeg`, `.gif`,
-`.webp`, `.bmp`, `.svg` or `.avif`, in any letter case, up to 50 MB each. No other file syncs.
-Files and folders whose names start with `.` do not sync, and neither does `node_modules`. Line endings are `\n`. An app converts `\r\n` to `\n` when it reads a note.
+that end in `.md`. Images sync too, up to 50 MB each. An image ends in `.png`, `.jpg`, `.jpeg`,
+`.gif`, `.webp`, `.bmp`, `.svg` or `.avif`, in any letter case. No other file syncs.
+Files and folders whose names start with `.` do not sync, and neither does `node_modules`. Line
+endings are `\n`. An app converts `\r\n` to `\n` when it reads a note.
 
 ## Format file
 
@@ -82,12 +83,14 @@ uses the device model.
 2. Use bytes 0 to 31 as the AES-256-GCM key.
 3. Use bytes 32 to 63 as the name key.
 
+The passphrase needs at least 12 characters.
+
 A sealed blob is the ASCII bytes `QUIRE1`, then a random 12-byte nonce, then the AES-GCM
 ciphertext with its 16-byte tag at the end. There is no associated data.
 
-The object name of a note is `objects/` plus the first 40 hex characters of
-HMAC-SHA256 with the name key over the note path as UTF-8, plus `.bin`. Thus the store sees
-neither note names nor note text. The passphrase needs at least 12 characters.
+The object name of a note is `objects/<name>.bin`. To make `<name>`, compute HMAC-SHA256 with the
+name key over the note path as UTF-8. Then take the first 40 hex characters. Thus the store sees
+neither note names nor note text.
 
 ## One sync
 
@@ -101,16 +104,16 @@ both sides had. Its JSON form is:
 
 `pins` lists the pins after the last sync. A base without `pins` comes from before pins synced.
 `stamps` is optional. It holds the size, the file time in nanoseconds and the hash of each
-image, so an image that did not change is not read again. The desktop app keeps the base in
-`sync/` in its config folder, which is `~/.config/quire/sync/` on Linux. The base never goes to
-the store.
+image. With it, a device does not read an image again that did not change. The desktop app keeps
+the base in `sync/` in its config folder, which is `~/.config/quire/sync/` on Linux. The base
+never goes to the store.
 
-For each path in the local folder, the manifest or the base, compare the local hash `L`, the
-remote hash `R` and the base hash `B`:
+Do this for each path in the local folder, the manifest or the base. Compare the local hash `L`,
+the remote hash `R` and the base hash `B`:
 
 | Local | Remote | Condition | Action |
 | --- | --- | --- | --- |
-| yes | yes | `L = R` | Nothing. The note is in step. |
+| yes | yes | `L = R` | Nothing. Both sides have the same note. |
 | yes | no | `L = B` | Another device deleted the note. Move it to `.trash`. |
 | yes | no | `L ≠ B` | Upload the note. It is new, or it changed after the remote delete. |
 | no | yes | `R = B` | This device deleted the note. Delete the object and the manifest entry. |
@@ -121,8 +124,16 @@ remote hash `R` and the base hash `B`:
 
 Images use the same table. A manifest entry for an image looks like one for a note.
 
-A path with a `..` part, an empty part or a part that starts with `.` is skipped, and so is a path
-that is neither a note nor an image.
+Skip a path with a `..` part, an empty part or a part that starts with `.`. Also skip a path that
+is neither a note nor an image.
+
+A file that is in the folder but that the device cannot read is no deleted file. Skip its path, and
+keep its hash in the new base. This is the rule for a note that is not UTF-8, for each file in a
+folder without read permission, for a link and for an image over the limit. A device can also stop
+the sync at such a note, as the Android app does.
+
+Stop the sync when the folder is empty and the base is not. A drive that is away can leave its empty
+folder. A `.trash` folder shows that somebody deleted the notes in Quire, and then the sync goes on.
 
 Then compare the folders in the same way. A folder is kept when a note or an image is still in
 it after the file steps. Such a file stayed, came down or went up in this sync.
@@ -156,10 +167,11 @@ After these steps, read the manifest again, apply the changes of this sync to it
 The second read keeps the entries that another device wrote during the sync.
 
 Save the new base only after the downloads, the deletes and the folder changes are on disk. It
-holds each path that is in step after this sync. If a local write fails, delete the base. A base
-that says a file is in step when the old version is still on disk makes the next sync upload
-the old version over the newer remote one. Without a base, the next sync keeps both versions of
-each file that differs.
+holds each path that is the same on both sides after this sync.
+
+If a local write fails, delete the base. Otherwise the base holds the hash of a version that is
+not on disk, and the next sync uploads the old version over the newer remote one. Without a base,
+the next sync keeps both versions of each file that differs.
 
 ## Conflicts
 
@@ -178,7 +190,8 @@ that did not change.
 
 All S3 requests use AWS Signature Version 4 with the service `s3`. Each request signs the
 `host`, `x-amz-content-sha256` and `x-amz-date` headers. The payload hash is the SHA-256 of the
-body. A GET that returns 404 with the code `NoSuchKey` means that the object does not exist.
+body. A GET that returns 404 means that the object does not exist. A 404 with the code
+`NoSuchBucket` is an error, because the bucket does not exist.
 
 | Provider id | Endpoint | Signing region | Addressing |
 | --- | --- | --- | --- |
@@ -195,15 +208,19 @@ body. A GET that returns 404 with the code `NoSuchKey` means that the object doe
 
 The provider fields are `bucket`, `accessKey`, `secretKey` and `region`. R2 also has
 `accountId`. The prefix is not a provider field: the settings keep one prefix for each notes
-folder, in `folders`. A custom server also has `endpoint` and `addressing`, which is `path` or `vhost`.
+folder, in `folders`. A custom server also has `endpoint` and `addressing`. The addressing is
+`path` or `vhost`.
 Without a picked region, an app uses the first region that the settings list for the provider.
 
 **Google Cloud Storage with a service account key** (`gcsAuth` is `sa`):
 
-1. Sign a JWT with RS256 and the `private_key` from the key file in `gcsJson`. The claims are
-   `iss` set to `client_email`, `scope` set to
-   `https://www.googleapis.com/auth/devstorage.read_write`, `aud` set to `token_uri`, `iat`, and
-   `exp` set to `iat` plus 3600.
+1. Sign a JWT with RS256 and the `private_key` from the key file in `gcsJson`. These are the
+   claims:
+   - `iss` is `client_email`.
+   - `scope` is `https://www.googleapis.com/auth/devstorage.read_write`.
+   - `aud` is `token_uri`.
+   - `iat` is the time now, in seconds since 1970.
+   - `exp` is `iat` plus 3600.
 2. Post it to `token_uri` as the `assertion` of the grant type
    `urn:ietf:params:oauth:grant-type:jwt-bearer`.
 3. Send the access token as `Authorization: Bearer <token>` to the JSON API:
@@ -219,22 +236,26 @@ and `hmacSecret`.
 `container`, `azAuth` and `azKey`. With `azAuth` set to `key`, `azKey` is the base64 account
 key, and each request carries a Shared Key signature. With `azAuth` set to `sas`, `azKey` is a
 SAS token that the app appends to the URL as the query string. The token needs read, write,
-create and delete permissions on the container.
+create and delete permissions on the container. A 404 with the code `ContainerNotFound` is an
+error, because the container does not exist.
 
 ## Requests
 
-A device tries a request again up to 4 times, after 0.5, 1, 2 and 4 seconds, when the answer is
-429, 500, 502, 503 or 504, or when the connection fails. It does not try again after a DNS error
-or a URL that is not valid. Each try signs the request again. Downloads, uploads and deletes run
-8 at a time. The manifest is written after all of them.
+A device tries a request again when the answer is 429, 500, 502, 503 or 504, or when the
+connection fails. It tries up to 4 times, after 0.5, 1, 2 and 4 seconds. It does not try again
+after a DNS error or a URL that is not valid. Each try signs the request again.
+
+Downloads, uploads and deletes run 8 at a time. The device writes the manifest after all of them.
 
 ## When a device syncs
 
 - When a notes folder opens. On Android, also when the app comes to the front and when it goes
   to the background.
 - After a save, a delete, a rename, a move or a new folder, when **When to sync** is **On save**.
-  The sync starts 1.5 seconds after the change.
-- Every 5 minutes, when **When to sync** is **Every 5 min**.
+  The sync starts 1.5 seconds after the change is on disk.
+- 1.5 seconds after you pin or unpin a note.
+- Every 5 minutes, when **When to sync** is **Every 5 min**. The Android app does this only while
+  it is on the screen.
 - When you select **Sync now** in the settings or in the command palette.
 
 A device syncs only after **Test connection** passed with the current settings. When
@@ -268,8 +289,9 @@ list skip locked notes. The password needs at least 8 characters.
 
 ## Test vectors
 
-These values come from `cargo test print_vectors -- --nocapture` in `desktop/`. A second
-AES-GCM implementation opens both sealed blobs.
+These values come from `cargo test print_vectors -- --nocapture` in `desktop/`. Each run prints
+other sealed values, because each one gets a new nonce. The sealed values in the table stay valid.
+A second AES-GCM implementation opens both.
 
 | Input | Value |
 | --- | --- |

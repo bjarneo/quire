@@ -1,17 +1,9 @@
-// Quire site: repository links, theme switch, screenshot switches and the copy button.
+// Quire site: theme switch, screenshot switches and the copy button.
 (function () {
   'use strict';
 
   var root = document.documentElement;
   var THEME_KEY = 'quire-theme';
-
-  // Repository links. The URL lives in one place: data-repo on <html>.
-  var repo = (root.getAttribute('data-repo') || '').replace(/\/+$/, '');
-  if (repo) {
-    document.querySelectorAll('a[data-repo-path]').forEach(function (a) {
-      a.href = repo + a.getAttribute('data-repo-path');
-    });
-  }
 
   // Theme. "system" follows prefers-color-scheme. "light" and "dark" are stored.
   function readTheme() {
@@ -130,14 +122,22 @@
   });
 })();
 
-// The promo video plays on its own, muted, unless the reader asks for less motion.
+// The promo video plays while it is on the screen, muted. It stays still when the reader asks
+// for less motion, and a video that the reader paused stays paused.
 (function () {
   var v = document.querySelector('video[data-promo]');
-  if (!v) return;
-  var still = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  if (!still) {
-    v.autoplay = true;
-    var p = v.play();
-    if (p && p.catch) p.catch(function () {});
-  }
+  if (!v || !('IntersectionObserver' in window)) return;
+  if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  var started = false, paused = false;
+  new IntersectionObserver(function (entries) {
+    if (entries[entries.length - 1].isIntersecting) {
+      if (paused) return;
+      started = true;
+      var p = v.play();
+      if (p && p.catch) p.catch(function () {});
+    } else if (started) {
+      paused = v.paused;
+      v.pause();
+    }
+  }, { threshold: 0.5 }).observe(v);
 })();

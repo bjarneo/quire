@@ -8,7 +8,7 @@ This folder is the promotional site for Quire. It is plain HTML, CSS and JavaScr
 | --- | --- |
 | `index.html` | The page. |
 | `styles.css` | All styles. Colours and type follow `design/Quire.dc.html`. |
-| `site.js` | Repository links, the theme switch, the screenshot switches and the copy button. |
+| `site.js` | The theme switch, the screenshot switches, the copy button and the start of the video. |
 | `favicon.svg` | The app icon. It is `icon-paper.svg` in a light theme and `icon-ink.svg` in a dark theme. A media query inside the SVG switches them. |
 | `favicon-32.png` | A 32 x 32 PNG of `icon-paper.svg`, for browsers without SVG icons. |
 | `apple-touch-icon.png` | A 180 x 180 PNG of `icon-paper.svg` on white, for the iOS home screen. |
@@ -26,24 +26,19 @@ python3 -m http.server -d site 8000
 
 Then open <http://localhost:8000>. You can also open `site/index.html` directly in a browser.
 
-## Set the repository URL
+## Change the repository or the site address
 
-The repository URL is in one place: the `data-repo` attribute on the `<html>` element in `index.html`.
+`index.html` holds two full URLs:
 
-```html
-<html lang="en" data-repo="https://github.com/bjarneo/quire">
-```
+- `https://github.com/bjarneo/quire`, in the links to the source, the releases and the issues. The download buttons open `/releases/latest` under it.
+- `https://bjarneo.github.io/quire/`, in the `canonical`, `og:url`, `og:image` and `twitter:image` tags. Crawlers need full URLs there.
 
-The page points to `https://github.com/bjarneo/quire`. To move it, change that value. `site.js` builds every source, release and issue link from this value. The download buttons point to `<repo>/releases/latest`.
-
-Social previews need absolute URLs, and a script cannot set them for crawlers. The `canonical`, `og:url`, `og:image` and `twitter:image` tags use the placeholder site URL `https://OWNER.github.io/quire/`.
-
-The Pages workflow replaces both placeholders at deploy time. If you deploy another way, replace them yourself. This example uses `you` as the account name:
+To serve the site from a fork, replace both. This example uses `you` as the account name:
 
 ```sh
 sed -i \
-  -e 's#https://github.com/OWNER/quire#https://github.com/you/quire#g' \
-  -e 's#https://OWNER.github.io/quire#https://you.github.io/quire#g' \
+  -e 's#https://github.com/bjarneo/quire#https://github.com/you/quire#g' \
+  -e 's#https://bjarneo.github.io/quire#https://you.github.io/quire#g' \
   site/index.html
 ```
 
@@ -62,61 +57,70 @@ The workflow runs when files in `site/` or the workflow file change on `main`. I
 
 ### With a gh-pages branch
 
-1. Replace the two placeholders as shown above, and commit the change.
-2. Push the `site/` folder as the root of the `gh-pages` branch:
+1. Push the `site/` folder as the root of the `gh-pages` branch:
 
    ```sh
    git subtree push --prefix site origin gh-pages
    ```
 
-3. In **Settings > Pages**, set **Source** to **Deploy from a branch**.
-4. Select the `gh-pages` branch and the `/ (root)` folder.
+2. In **Settings > Pages**, set **Source** to **Deploy from a branch**.
+3. Select the `gh-pages` branch and the `/ (root)` folder.
 
 ## Screenshots
 
-The current images are reference renders from `desktop/ref/`. To use screenshots of the real app, save each new image over the file with the same name.
+The desktop screenshots are headless renders of the app with its sample notes, at 2x and resized to 1280 x 800. To replace one, save the new image over the file with the same name.
+
+This example makes `preview-light.png` again. Run it from the repository root. The empty home folder keeps your own settings out of the picture.
+
+```sh
+(cd desktop && cargo build --release)
+H=$(mktemp -d)
+HOME="$H" XDG_CONFIG_HOME="$H/.config" XDG_DATA_HOME="$H/.local/share" \
+  desktop/target/release/quire --snap "$H/shot.png" --size 1280x800 --scale 2 --scene preview
+magick "$H/shot.png" -filter Lanczos -resize 1280x800 -strip site/assets/preview-light.png
+rm -r "$H"
+```
+
+[`desktop/README.md`](../desktop/README.md) lists the other scenes and tells how to play input events before a render.
 
 Keep the desktop screenshots at 1280 x 800. If you use another size, keep the 16:10 ratio, or change the `width` and `height` attributes of that image in `index.html`.
 
-| File | What it shows | Current source |
-| --- | --- | --- |
-| `assets/editor-light.png` | The main window in the light theme. A note is open in source mode, with the formatting toolbar above it. The file tree is on the left. The outline and the "linked from" list are on the right. The hero and the "source" view of the editing section use it. | A headless render of the desktop app at `--scale 2`, resized to 1280x800. |
-| `assets/editor-dark.png` | The same view in the dark theme. | A headless render of the desktop app at `--scale 2`, resized to 1280x800. |
-| `assets/preview-light.png` | The same note in preview mode, light theme. | A headless render of the desktop app at `--scale 2`, resized to 1280x800. |
-| `assets/preview-dark.png` | The same note in preview mode, dark theme. | A headless render of the desktop app at `--scale 2`, resized to 1280x800. |
-| `assets/preview-image.png` | The sample note Garden plan in preview, with a drawing of the three spring beds in `attachments/garden-beds.png`. The "image" view of the editing section uses it. | A headless render of the desktop app at `--scale 2`, resized to 1280x800. |
-| `assets/tags.png` | The tags panel in the sidebar, with the outline and "linked from" on the right. Light theme. | A headless render of the desktop app at `--scale 2`, resized to 1280x800. |
-| `assets/search.png` | The search panel with a query and its results. Light theme. | A headless render of the desktop app at `--scale 2`, resized to 1280x800. |
-| `assets/quick-switcher.png` | The quick switcher open on `Ctrl+O`, with a short query and fuzzy matches. Light theme. | A headless render of the desktop app at `--scale 2`, resized to 1280x800. |
-| `assets/command-palette.png` | The command palette open on `Ctrl+P`. Light theme. | A headless render of the desktop app at `--scale 2`, resized to 1280x800. |
-| `assets/focus-mode.png` | Focus mode in the light theme. The page fades the edges of this image into the paper colour `#f8f5ef`, so keep the light theme. The page crops part of the empty space above the text. | A headless render of the desktop app at `--scale 2`, resized to 1280x800. |
-| `assets/settings-appearance.png` | **Settings > Appearance**: the mode switch, the six light theme cards with Paper selected, and the first dark themes. | A headless render of the desktop app at `--scale 2`, resized to 1280x800. |
-| `assets/settings-mcp.png` | **Settings > MCP**: the server switched on, the stdio transport, read-only access and the tool list. Light theme. | A headless render of the desktop app at `--scale 2`, resized to 1280x800. |
-| `assets/settings-sync.png` | **Settings > Sync & backup**: the grid of storage backends, with Hetzner selected and its region, bucket and remote folder fields. Light theme. The "backend" view of the sync section uses it. | A headless render of the desktop app at `--scale 2`, resized to 1280x800. |
-| `assets/settings-sync-2.png` | **Settings > Sync & backup**, lower part: the access keys, the endpoint, When to sync, Encrypt before upload, Test connection, Sync now and the status "Connected. Last synced 2m ago." Light theme. The "options" view of the sync section uses it. | A headless render of the desktop app at `--scale 2`, resized to 1280x800. |
-| `assets/welcome.png` | The welcome screen with the lockup, **Create a new folder** and **Open a folder**. Light theme. | A headless render of the desktop app at `--scale 2`, resized to 1280x800. |
-| `assets/og.png` | The social image, 1200 x 630. It shows the lockup, the tagline and `editor-light.png`, like the hero. | Made with Chromium and ImageMagick. See below. |
-| `assets/quire.mp4` | The promo video, 38 seconds at 2560x1600 and 60 fps, with burnt-in captions. The "See it work" section and the root README use it. | Recorded with `quire --script promo.json --video raw.mp4 --fps 60 --pointer --size 1280x800 --scale 2`, then captioned with `ffmpeg drawtext`. |
-| `assets/quire.gif` | The same video at 960x600 and 12 fps, for the root README. | Made from `quire.mp4` with `palettegen` and `paletteuse`. |
-| `assets/quire-poster.png` | The poster frame of the video: the new note in preview, with its image. | A frame of the raw recording at 15.8 seconds, resized to 1280x800. |
-| `assets/phone-editor.png` | Android: a note in source mode. | Missing. See "Phone screenshots". |
-| `assets/phone-preview.png` | Android: a note in preview. | Missing. |
-| `assets/phone-switcher.png` | Android: the quick switcher. | Missing. |
+| File | What it shows |
+| --- | --- |
+| `assets/editor-light.png` | The main window in the light theme, with a note open in source mode. The formatting toolbar shows. The file tree is on the left. The outline and the "linked from" list are on the right. The hero and the "source" view of the editing section use it. |
+| `assets/editor-dark.png` | The same view in the dark theme. |
+| `assets/preview-light.png` | The same note in preview mode, light theme. |
+| `assets/preview-dark.png` | The same note in preview mode, dark theme. |
+| `assets/preview-image.png` | The sample note Garden plan in preview, with a drawing of the three spring beds in `attachments/garden-beds.png`. The "image" view of the editing section uses it. |
+| `assets/tags.png` | The tags panel in the sidebar, with the outline and "linked from" on the right. Light theme. |
+| `assets/search.png` | The search panel with a query and its results. Light theme. |
+| `assets/quick-switcher.png` | The quick switcher open on `Ctrl+O`, with a short query and fuzzy matches. Light theme. |
+| `assets/command-palette.png` | The command palette open on `Ctrl+P`. Light theme. |
+| `assets/focus-mode.png` | Focus mode in the light theme. The page fades the edges of this image into the paper colour `#f8f5ef`, so keep the light theme. The page crops part of the empty space above the text. |
+| `assets/settings-appearance.png` | **Settings > Appearance**: the mode switch, the six light theme cards with Paper selected, and the first dark themes. |
+| `assets/settings-mcp.png` | **Settings > MCP**: the server switched on, the stdio transport, read-only access and the tool list. Light theme. |
+| `assets/settings-sync.png` | **Settings > Sync & backup**: the grid of storage backends, with Hetzner selected and its region, bucket and remote folder fields. Light theme. The "backend" view of the sync section uses it. |
+| `assets/settings-sync-2.png` | **Settings > Sync & backup**, lower part: the access keys, the endpoint, When to sync, Encrypt before upload, Test connection, Sync now and the status "Connected. Last synced 2m ago." Light theme. The "options" view of the sync section uses it. |
+| `assets/welcome.png` | The welcome screen with the lockup, **Create a new folder** and **Open a folder…**. Light theme. |
+| `assets/phone-editor.png` | Android: a note in source mode, with the toolbar above the keyboard. |
+| `assets/phone-preview.png` | Android: a note in preview, with an image. |
+| `assets/phone-switcher.png` | Android: the quick switcher with a query. |
 
-Some figures zoom into one part of their screenshot, so the text stays readable. Each zoom is set in the `style` attribute of the image in `index.html`:
+These files have another source:
+
+| File | What it shows | How it is made |
+| --- | --- | --- |
+| `assets/og.png` | The social image, 1200 x 630. It shows the lockup, the tagline and `editor-light.png`, like the hero. | With Chromium and ImageMagick. See "Make the social image again". |
+| `assets/quire.mp4` | The promo video, 38 seconds at 2560x1600 and 60 fps, with captions in the picture. The "See it work" section and the root README use it. | Recorded with `quire --script promo.json --video raw.mp4 --fps 60 --pointer --size 1280x800 --scale 2`, then captioned with `ffmpeg drawtext`. `promo.json` is not in this repository. |
+| `assets/quire.gif` | The same video at 960x600 and 12 fps, for the root README. | From `quire.mp4` with `palettegen` and `paletteuse`. |
+| `assets/quire-poster.png` | The poster frame of the video: the new note in preview, with its image. | A frame of the raw recording at 15.8 seconds, resized to 1280x800. |
+
+An image with the class `zoom` shows one part of its screenshot, so the text stays readable. The `style` attribute of the image in `index.html` sets the zoom:
 
 - `--z` is the scale and `--at` is the fixed point. They apply at all widths. The settings and welcome figures use them.
 - `--z-sm` and `--at-sm` apply at 640 px and narrower. Most figures use them.
 
 After you replace a screenshot, check that each zoom still frames the correct part of the window.
-
-The screenshots come from the desktop app, rendered headless at 2x and scaled to 1280x800. To scale a 2x render the same way as the other screenshots, run this command:
-
-```sh
-magick settings-sync@2x.png -filter Lanczos -resize 1280x800 -strip site/assets/settings-sync.png
-```
-
-The sync section describes sync in the desktop app and the Android app. Both apps use the format in `SYNC.md`.
 
 ### Make the social image again
 
@@ -163,13 +167,13 @@ magick -background white -density 1728 assets/brand/icon-paper.svg -resize 180x1
 
 ### Phone screenshots
 
-The page has a hidden section for 3 Android screenshots. It stays hidden, so the page never shows a broken image. To show it:
+The page shows 3 Android screenshots. They are portrait images at 1080 x 2400. To replace one, save the new image over the file with the same name.
 
-1. Add `assets/phone-editor.png`, `assets/phone-preview.png` and `assets/phone-switcher.png`. Use portrait images at 1080 x 2400.
-2. In `index.html`, find `data-phone-shots="off"` and change it to `data-phone-shots="on"`.
-3. If your images have another size, change the `width` and `height` attributes of the 3 `<img>` elements in that section.
+If the new images have another size, change the `width` and `height` attributes of the 3 `<img>` elements in that section.
 
-To show 2 screenshots, delete the third `<figure class="phone">` element. On screens narrower than 520 px, the page shows only the first 2 screenshots.
+On screens of 520 px and narrower, the page shows only the first 2 screenshots.
+
+To hide the section, change `data-phone-shots="on"` to `data-phone-shots="off"` in `index.html`.
 
 ## Brand
 

@@ -31,21 +31,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Configure Pages
-        id: pages
         uses: actions/configure-pages@v5
-
-      # index.html holds two placeholders. This step fills them from the repository
-      # that runs the workflow, so the links and the social image URL are correct.
-      - name: Set the repository URL and the site URL
-        env:
-          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
-          SITE_URL: ${{ steps.pages.outputs.base_url }}
-        run: |
-          sed -i \
-            -e "s#https://github.com/OWNER/quire#${REPO_URL}#g" \
-            -e "s#https://OWNER.github.io/quire#${SITE_URL}#g" \
-            site/index.html
-          grep -n "OWNER" site/index.html && echo "A placeholder is still in site/index.html." || true
 
       - name: Upload the site
         uses: actions/upload-pages-artifact@v3

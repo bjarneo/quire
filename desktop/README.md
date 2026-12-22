@@ -4,10 +4,10 @@ Quire is a plain editor for folders of Markdown files. Each note is a `.md` file
 
 ## Build and run
 
-You need the Rust toolchain. `rust-toolchain.toml` pins the version that Rune uses, and `rustup` installs it on the first build. On Linux you also need the `libxkbcommon` and `wayland` development packages.
+You need the Rust toolchain and a C compiler. `rust-toolchain.toml` pins the Rust version that Rune uses, and `rustup` installs it on the first build. On Linux, the build needs no development packages. Quire loads Vulkan and the Wayland or X11 libraries when it starts.
 
 ```sh
-cargo run --release              # opens the last folder, or the welcome screen
+cargo run --release              # opens the last folder, or the sample notes on the first start
 cargo run --release -- ~/notes   # opens a folder
 cargo run --release -- note.md   # opens a note in its folder
 ```
@@ -24,66 +24,81 @@ The script puts the binary in `~/.local/bin/quire`, the icon in `~/.local/share/
 
 ### Writing
 
-- Edits the `.md` files of a folder. Saves each note half a second after you stop typing, and on quit.
-- Shows source with live Markdown highlighting, or a rendered preview (`Ctrl+E`). The preview keeps each line break as you typed it, in paragraphs, quotes and list items.
-- Has a floating formatting toolbar at the bottom of the note in source mode. It stays in view, and the note scrolls under it. The buttons are bold, italic, strikethrough, heading, link, note link, lists, task, quote, code, image, pin and lock. `Ctrl+B`, `Ctrl+I` and `Ctrl+K` do the same as the first buttons. Turn off Settings, Editor, **Formatting toolbar** to hide it.
-- Hides everything but the text in focus mode. Use `Ctrl+.` or the focus button in the title bar.
-- Locks a note with its own password: use the lock button at the end of the toolbar, or "Lock note with a password…" in the command palette. Quire encrypts the note with AES-256-GCM and a key from the password. The file on disk, search, the link index and sync see only the encrypted text. To read the note, enter the password. Each save encrypts the note again. The note locks again when you close its tab or select the lock button. "Remove password" in the command palette saves it as plain text again. If you forget the password, nobody can open the note. `../SYNC.md` describes the format.
+- Quire edits the `.md` files of a folder. It saves a note half a second after a change, also while you type, and on quit.
+- `Ctrl+E` switches between source, with live Markdown highlighting, and a rendered preview. The preview keeps each line break as you typed it, in paragraphs, quotes and list items.
+- In source mode, a formatting toolbar floats at the bottom of the note. It stays in view, and the note scrolls under it. The buttons are bold, italic, strikethrough, heading, link, note link, bulleted list, numbered list, task, quote, code, image, pin and lock. On macOS and Omarchy, a microphone button before pin starts the dictation of the system. To hide the toolbar, turn off **Formatting toolbar** in **Settings > Editor**.
+- `Ctrl+B`, `Ctrl+I` and `Ctrl+K` make bold text, italic text and a link.
+- Focus mode hides everything but the text. Use `Ctrl+.` or the focus button in the title bar.
+- Quire turns formatted text that you paste into Markdown. A copy from a web page, a document or a mail app keeps its headings, bold, italic, links, lists, quotes, code blocks and tables. A copy with no formatting, such as one from a code editor, pastes as plain text. Every paste inside a code block is plain text.
+- A web address that you paste over selected text makes a link: `[text](https://…)`.
 
-- Turns formatted text that you paste into Markdown. A copy from a web page, a document or a mail app keeps its headings, bold, italic, links, lists, quotes, code blocks and tables. A copy with no formatting, such as one from a code editor, pastes as plain text, and so does every paste inside a code block.
-- Makes a link when you paste a web address over selected text: `[text](https://…)`.
+### Locked notes
+
+Quire can lock a note with its own password. Use the lock button at the end of the toolbar, or **Lock note with a password…** in the command palette.
+
+- Quire encrypts the note with AES-256-GCM and a key from the password. The file on disk, search, the link index and sync see only the encrypted text. [`../SYNC.md`](../SYNC.md) describes the format.
+- To read the note, enter the password. Each save encrypts the note again.
+- The note locks again when you close its tab or select the lock button.
+- To save the note as plain text again, use **Remove password** in the command palette.
+- If you forget the password, nobody can open the note.
 
 ### Images
 
-- Shows images in the preview: `![alt](path)` relative to the note, `![[name.png]]` anywhere in the folder, and `https://` images. PNG, JPEG, GIF, WebP, BMP, SVG and AVIF work.
-- Adds an image when you drop it on a note, paste it, or pick it with the image button in the toolbar (`Ctrl+Shift+I`). Images from outside the folder are copied into `attachments/`. A pasted screenshot is saved as `attachments/Pasted image <date> <time>.png`.
-- Takes file drops on Wayland too. Rune's winit gets no file drops from Wayland, so `vendor/winit` adds them. See `vendor/winit/src/platform_impl/linux/wayland/dnd.rs`.
+- The preview shows `![alt](path)` images relative to the note, `![[name.png]]` images from anywhere in the folder, and `https://` images. PNG, JPEG, GIF, WebP, BMP and SVG work.
+- An image shows when its line holds only images. In the middle of a sentence, the preview shows the text of the image in its place.
+- To add an image, drop it on a note, paste it, or pick it with the image button in the toolbar or with `Ctrl+Shift+I`. Quire copies an image from outside the folder into `attachments/`. It saves a pasted screenshot as `attachments/Pasted image <date> <time>.png`.
+- File drops work on Wayland too. Rune's winit gets no file drops from Wayland, so `vendor/winit` adds them. See `vendor/winit/src/platform_impl/linux/wayland/dnd.rs`.
 
 ### Links and search
 
-- Links notes with `[[Note name]]`. `Ctrl`-click a link to follow it. A link to a missing note creates the note.
-- Rewrites links in other notes when you rename a note.
-- Finds tags (`#tag`), searches every note (`Ctrl+Shift+F`), and lists headings and backlinks.
-- Opens any note with the quick switcher (`Ctrl+O`) and runs any command from the palette (`Ctrl+P`).
+- `[[Note name]]` links to a note. To follow a link, `Ctrl`-click it, or press `Ctrl+Enter` with the caret in it. A link to a missing note creates the note.
+- When you rename a note, Quire rewrites the links to it in the other notes.
+- `Ctrl+Shift+F` searches every note. The tags panel lists every `#tag`. The panel on the right shows the headings of the note and the notes that link to it.
+- `Ctrl+O` opens the quick switcher, which finds any note. `Ctrl+P` opens the command palette, which runs any command.
+- **Open today's journal entry** in the command palette opens the note `Journal/<year>-<month>-<day>.md`. Quire makes the note if it is not there.
 
 ### Folders
 
-- Makes folders: use the folder button next to the panel tabs, "New folder" in the command palette, or right-click a folder.
-- Creates a note inside a folder: use the `+` on the folder's row, right-click the folder, or type `Folder/Name` in the quick switcher. A path creates the folders it names.
-- Moves a note into a folder when you drag it onto the folder. Drop it on the folder name or on empty space to move it to the root. Links that spell out the old folder follow the note.
-- Moves deleted notes to `.trash` inside the folder.
-- Pins a note to the Pinned group at the top of the tree. Right-click the note and select **Pin**, drag it onto the group, select the pin button in the toolbar, or use "Pin note" in the command palette. The file stays in its folder. The tree shows the folder name next to the pinned note. Pins sync with the notes folder when sync is on. Without sync, they are saved in `state.json`.
-- Deletes a folder from its right-click menu. A folder with notes asks first. The folder moves to `.trash` with every file in it, so you can get it back.
-- Picks up changes that other apps make to the folder while Quire is open.
+- To make a folder, use the folder button next to the panel tabs, **New folder** in the command palette, or right-click a folder.
+- To make a note inside a folder, use the `+` on the folder's row, right-click the folder, or type `Folder/Name` in the quick switcher. A path creates the folders it names.
+- To move a note into a folder, drag it onto the folder. To move it to the root, drop it on the folder name or on empty space. Links that spell out the old folder follow the note.
+- To delete a note or a folder, right-click it. It moves to `.trash` inside the notes folder, so you can get it back. A folder moves with every file in it. Quire asks first when the folder holds notes.
+- To pin a note to the Pinned group at the top of the tree, right-click it and select **Pin**. You can also drag it onto the group, select the pin button in the toolbar, or use **Pin note** in the command palette.
+- A pinned note stays in its folder. The tree shows the folder name next to it. Pins sync with the notes folder when sync is on. Without sync, Quire saves them in `state.json`.
+- Quire shows the changes that other apps make to the folder while it is open.
 
 ### Look
 
-- Has 14 themes in Settings, Appearance: 6 for light mode and 8 for dark mode. You pick one for each mode, and "Match system" switches between them.
-- Lets you pick the accent colour from 9 swatches, or type a `#rrggbb` value. An accent that is too dark to read on a dark theme gets lighter for text.
-- On Omarchy, offers the current Omarchy theme in both lists and follows theme switches while Quire runs. Without a pick, "Match system" uses the Omarchy theme.
+- **Settings > Appearance** has 14 themes: 6 for light mode and 8 for dark mode. You pick one for each mode, and **Match system** switches between them.
+- You can pick the accent colour from 9 swatches, or type a `#rrggbb` value. An accent that is too dark to read on a dark theme gets lighter for text.
+- On Omarchy, both lists offer the current Omarchy theme, and Quire follows theme switches while it runs. If you pick no theme, **Match system** uses the Omarchy theme.
 
 ### Window
 
 - On Linux, the title bar has no window buttons. The window manager closes and places the window. To quit, press `Ctrl+Q` or use **Quit** in the command palette.
-- On Wayland, a touchpad swipe scrolls a note as far as Chromium scrolls a web page. Rune's winit applies the touchpad value 1:1, so `vendor/winit` scales it by 5.3.
-- On macOS the shortcuts use `⌘` in place of `Ctrl`.
+- On Wayland, a touchpad swipe scrolls a note as far as Chromium scrolls a web page. Rune's winit applies the touchpad value 1:1, so `vendor/winit` multiplies it by 5.3.
+- On macOS, the shortcuts use `⌘` in place of `Ctrl`.
 
-On first launch Quire writes a sample folder, Field Notes, to `~/Documents/Field Notes`. If that folder already exists, the sample goes to Quire's data folder instead. Settings and open tabs live in `state.json` in Quire's config folder, `~/.config/quire/` on Linux, never in a notes folder.
+### Files
+
+On the first start, Quire writes a sample folder, Field Notes, to your documents folder, for example `~/Documents/Field Notes`. If that folder already exists, the sample goes to Quire's data folder instead. A folder that you create on the welcome screen also goes to the documents folder.
+
+Settings and open tabs are in `state.json` in Quire's config folder, `~/.config/quire/` on Linux. They are never in a notes folder.
 
 ### Updates
 
 - Quire asks GitHub for the latest release when it starts and every 6 hours. When a newer version is out, an **Update** button shows at the top right of the title bar.
-- Select **Update**, and Quire downloads the release file for your system and runs the new binary once to check it. Then it puts the new version in place of the old one and restarts.
+- Select **Update**, and Quire downloads the release file for your system. It runs the new binary once to check it. Then it puts the new version in place of the old one and restarts.
   - On Linux, Quire replaces the `quire` binary.
   - On macOS, it replaces `Quire.app`.
   - On Windows, it replaces `quire.exe`.
 - If Quire cannot write to its own folder, for example `/usr/bin`, **Update** opens the release page.
-- To turn off the check, go to Settings, Files & links, and turn off **Check for updates**. **Check now** asks at once. The check sends no personal data, only the user agent `quire-updater`.
+- To turn off the check, turn off **Check for updates** in **Settings > Files & links**. **Check now** on the same page asks at once. The request holds nothing from your notes or settings. Its user agent is `quire-updater`.
 - To print the version, run `quire --version`.
 
 ## MCP server
 
-Quire can serve a folder to AI apps that speak the Model Context Protocol, such as Claude Desktop or Cursor. Turn it on in Settings, MCP. Settings, MCP also shows the client configuration to copy.
+Quire can serve a folder to AI apps that speak the Model Context Protocol, such as Claude Desktop or Cursor. Turn it on in **Settings > MCP**. The page also shows the client configuration to copy.
 
 With the stdio transport, the AI app starts Quire's helper itself:
 
@@ -91,24 +106,34 @@ With the stdio transport, the AI app starts Quire's helper itself:
 { "mcpServers": { "quire": { "command": "quire", "args": ["mcp", "--folder", "/path/to/notes"] } } }
 ```
 
-With the HTTP transport, Quire serves `http://127.0.0.1:3917/mcp` while the app is open. Each request needs the access token from Settings as a `Bearer` header.
+With the HTTP transport, Quire serves `http://127.0.0.1:3917/mcp` while the app is open. Each request needs the access token from that page as a `Bearer` token in the `Authorization` header.
 
-Access is read-only by default. Each tool has its own switch, and hidden folders stay out of listings and search. When "Ask before changes" is on, tools that write return an error, because this version cannot show the approval prompt yet. Turn the option off to allow edits.
+Access is read-only by default. Each tool has its own switch, and hidden folders stay out of listings and search.
+
+To let an AI app create and change notes, select **Read & write** and turn off **Ask before changes**. While that option is on, the tools that write return an error, because this version cannot show the approval prompt yet. `rename_note` and `delete_note` are off until you turn them on.
 
 ## Sync
 
-Settings, Sync & backup connects a notes folder to a bucket. **Test connection** reads the remote folder and reports what it holds. After it passes, Quire syncs when the folder opens, after you save, every 5 minutes, or only when you select **Sync now**, as you choose. The status bar shows the last sync. Select it to open the sync settings.
+**Settings > Sync & backup** connects a notes folder to a bucket. **Test connection** reads the remote folder and reports what it holds. After it passes, **When to sync** sets when Quire syncs:
+
+- **On save** syncs 1.5 seconds after a note is on disk.
+- **Every 5 min** syncs every 5 minutes.
+- **Manually** syncs only when you select **Sync now**.
+
+With the first two, Quire also syncs when the folder opens and when you pin or unpin a note. The status bar shows the last sync. Select it to open the sync settings.
 
 - Each notes folder has its own **Remote folder**. Without a value, it is `quire/<folder name>/`.
-- Notes, images up to 50 MB and folders sync. A file that you delete on one device moves to `.trash` on the others.
-- A request that the service does not answer in time is tried again up to 4 times. Transfers run 8 at a time.
+- Notes, folders and images up to 50 MB sync. A file that you delete on one device moves to `.trash` on the others.
+- When the service is busy or the connection fails, Quire tries the request again up to 4 times. Transfers run 8 at a time.
 
 Quire keeps a record of the last sync for each folder and bucket in `sync/` in its config folder. The record lets Quire tell an edit from a delete. See [`../SYNC.md`](../SYNC.md) for the format.
 
 ## Not in this version
 
-- Very long notes type slower. A keystroke takes about 2.5 ms at 400 lines and 6 ms at 1,000 lines, but about 30 ms at 3,000 lines, because the text field lays out the whole note on each edit.
-- The passphrase and keys you enter are saved in `state.json`, which only your user can read. They are not in the system keychain.
+- Text appears more slowly in long notes. A keystroke takes about 2.5 ms at 400 lines, 6 ms at 1,000 lines and 30 ms at 3,000 lines. The text field lays out the whole note on each edit.
+- Quire saves the passphrase and the keys in `state.json`, which only your user can read. It does not use the system keychain.
+- The settings on Linux have no **Spell check**. On macOS and Windows, Quire uses the spell checker of the system.
+- The preview shows no AVIF images. You can still add one to a note, and it syncs.
 - The macOS and Windows builds come from CI and are not tested on those systems yet.
 
 ## Develop
@@ -124,9 +149,10 @@ cargo run -- --script events.json --snap shot.png --at mark:end   # play input e
 - The sync tests run two devices against an S3 test server in the test process. Three more tests check a real store, and they only run when you ask for them. Each one reads the settings file in `QUIRE_LIVE_STATE`, and none of them prints a key:
 
   ```sh
-  QUIRE_LIVE_STATE=~/.config/quire/state.json cargo test live_ -- --ignored --nocapture
+  QUIRE_LIVE_STATE=~/.config/quire/state.json cargo test sync::tests::live_ -- --ignored --nocapture
   ```
 
   `live_store_check` also writes and deletes one small object, `.quire/probe.txt`.
-- `QUIRE_SMOOTHING` picks another text rasterizer, for comparing renders. `ref/` holds renders of the design in Chromium, used as the reference for pixel comparisons.
+- One more test needs the network. `cargo test live_update -- --ignored` downloads the latest Linux release into a scratch folder and checks that it starts.
+- To compare renders, set `QUIRE_SMOOTHING` to another text rasterizer: `on`, `off`, `hinted`, `hinted-gpu`, `slug`, `windfoil` or `windfoil-chromium`. `ref/` holds renders of the design in Chromium, for pixel comparisons.
 - `vendor/winit` is Rune's winit with Wayland file drops and the touchpad scroll scale added. `Cargo.toml` points the `winit` patch at it.

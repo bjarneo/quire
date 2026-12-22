@@ -543,6 +543,10 @@ html:not(.js) .config-bar .seg,
 html:not(.js) [data-copy] {
   display: none;
 }
+/* No switch shows without JavaScript, so both MCP configurations show, one under the other. */
+html:not(.js) .config [data-panel].is-off {
+  display: block;
+}
 
 @media (min-width: 760px) {
   .nav {
@@ -1044,12 +1048,15 @@ h3 {
     font-size: 12px;
   }
 }
+.band--side code,
 .band--side .code {
   background: var(--paper);
   border: 1px solid var(--line);
 }
-.code code {
+.code code,
+.band--side .code code {
   padding: 0;
+  border: 0;
   background: none;
   font-size: inherit;
   color: inherit;
@@ -1165,7 +1172,7 @@ h3 {
   padding: 1px 7px;
 }
 
-/* Phone screenshots. Hidden until the images exist. */
+/* Phone screenshots. */
 [data-phone-shots="off"] {
   display: none;
 }
