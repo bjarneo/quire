@@ -11,7 +11,7 @@ object Sample {
     val files: Map<String, String> = linkedMapOf(
         "Welcome.md" to """# Welcome to Quire
 
-Quire edits a folder of plain Markdown files. Each note is a `.md` file on your disk, so any other app can open it, and it will still open in twenty years.
+Quire edits a folder of plain Markdown files. Each note is a `.md` file. In a folder that you pick on your phone, any other app can open it, and it will still open in twenty years.
 
 ## The basics
 

@@ -22,10 +22,16 @@ class Mem : ObjStore {
     override val place: String get() = "mem"
 }
 
+/** A new folder for a test. It goes away when the tests end. */
+fun tempFolder(name: String): File = Files.createTempDirectory(name).toFile().also { f ->
+    Runtime.getRuntime().addShutdownHook(Thread { f.deleteRecursively() })
+}
+
 /** A notes folder on disk with its own base record, as one device has it. */
 class Device(tag: String, val name: String) {
-    val root: File = Files.createTempDirectory("quire-sync-$tag-$name").toFile()
-    private val baseFile = File(root.parentFile, root.name + ".base.json")
+    private val dir = tempFolder("quire-sync-$tag-$name")
+    val root = File(dir, "notes").apply { mkdir() }
+    private val baseFile = File(dir, "base.json")
 
     fun write(p: String, t: String) {
         val f = File(root, p)
@@ -59,7 +65,7 @@ class Device(tag: String, val name: String) {
                 File(root, p).readBytes()
             }
         }
-        return SyncEngine.run(store, r, l.files, images, l.folders, name, SyncEngine.loadBase(baseFile), pins)
+        return SyncEngine.run(store, r, l.files, images, l.folders, name, SyncEngine.loadBase(baseFile), pins, l.trash)
     }
 
     /** Syncs with [pins], applies the outcome, and gives the pins after the sync. */
@@ -292,7 +298,7 @@ class SyncEngineTest {
 
     @Test
     fun readsTheOldBaseForm() {
-        val f = File(Files.createTempDirectory("quire-base").toFile(), "b.json")
+        val f = File(tempFolder("quire-base"), "b.json")
         f.writeText("""{"A.md":"aa","B/C.md":"cc"}""")
         assertEquals(Base(mapOf("A.md" to "aa", "B/C.md" to "cc")), SyncEngine.loadBase(f))
         SyncEngine.saveBase(f, Base(mapOf("A.md" to "aa"), setOf("B", "A")))
@@ -479,5 +485,48 @@ class SyncEngineTest {
             "Connected to mem. The remote folder quire/Field Notes holds 1 note and 1 image, and this folder has 3 notes. The first sync brings them together.",
             SyncEngine.test(inFolder, 3, false, pics),
         )
+    }
+
+    /** An image that Quire cannot read, or that is over the limit now, is no deleted image. */
+    @Test
+    fun anImageThatCannotBeReadStaysOnTheStore() {
+        val bucket = Mem()
+        val r = remote(false)
+        val phone = Device("unread", "phone")
+        for (p in listOf("Pics/a.png", "b.png")) {
+            phone.write(p, p)
+        }
+        assertEquals(2, phone.sync(bucket, r).uploaded)
+        val file = File(phone.root, "Pics/a.png")
+        assertTrue(file.setReadable(false) && file.setLastModified(1_000_000_000_000))
+        val out = phone.sync(bucket, r)
+        assertEquals(0, out.deletedRemote)
+        assertTrue("Pics/a.png" in bucket.objects.keys)
+        assertEquals(setOf("Pics/a.png", "b.png"), out.base.files.keys)
+        // A real delete still goes to the store.
+        assertTrue(file.setReadable(true))
+        phone.remove("Pics/a.png")
+        assertEquals(1, phone.sync(bucket, r).deletedRemote)
+    }
+
+    /** A card or an app that is away can leave its empty folder. That is no delete of every note. */
+    @Test
+    fun anEmptyFolderDeletesNothing() {
+        val bucket = Mem()
+        val r = remote(false)
+        val phone = Device("empty", "phone")
+        phone.write("A.md", "a")
+        phone.sync(bucket, r)
+        phone.remove("A.md")
+        try {
+            phone.sync(bucket, r)
+            fail("The sync of an empty folder must stop.")
+        } catch (e: SyncException) {
+            assertTrue(e.message, e.message!!.startsWith("The notes folder is empty."))
+        }
+        assertTrue("A.md" in bucket.objects.keys)
+        // After a delete in Quire there is a trash folder, so the last note can go.
+        phone.mkdir(".trash")
+        assertEquals(1, phone.sync(bucket, r).deletedRemote)
     }
 }

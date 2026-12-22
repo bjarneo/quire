@@ -1,6 +1,7 @@
 package app.quire.notes.core.sync
 
 import app.quire.notes.core.Md
+import app.quire.notes.core.Paths
 import app.quire.notes.core.Sync
 import java.io.File
 import java.util.Base64
@@ -327,14 +328,18 @@ object SyncEngine {
         return p.split('/').all { it.isNotEmpty() && !it.startsWith(".") && it != "node_modules" }
     }
 
-    /** The path of a conflict copy beside [p]: "name (conflict device).md". An image keeps its extension. */
+    /**
+     * The path of a conflict copy beside [p]: "name (conflict device).md". An image keeps its
+     * extension. A long name gets shorter, because a disk takes 255 bytes for a name.
+     */
     fun conflictPath(p: String, device: String, taken: Set<String>): String {
         val dir = Md.dir(p)
         val file = p.substringAfterLast('/')
         val i = file.lastIndexOf('.')
-        val stem = if (i >= 0) file.substring(0, i) else file
         val ext = if (i >= 0) file.substring(i + 1) else "md"
-        val dev = device.replace(Regex("""[\\/:]"""), "-").trim()
+        val dev = Paths.cut(Md.safeName(device), 100)
+        val room = Paths.MAX - " (conflict  999).".length - Paths.bytes(dev) - minOf(Paths.bytes(ext), 100)
+        val stem = Paths.cut(if (i >= 0) file.substring(0, i) else file, room)
         var c = Md.join(dir, "$stem (conflict $dev).$ext")
         var n = 2
         while (c in taken) c = Md.join(dir, "$stem (conflict $dev ${n++}).$ext")
@@ -390,9 +395,10 @@ object SyncEngine {
         device: String,
         base: Base,
         pins: Set<String> = emptySet(),
+        trash: Boolean = false,
     ): Outcome {
         checkPass(r)
-        return run(openStore(r), r, local, localImages, localDirs, device, base, pins)
+        return run(openStore(r), r, local, localImages, localDirs, device, base, pins, trash)
     }
 
     /**
@@ -412,7 +418,8 @@ object SyncEngine {
     /**
      * One sync of a notes folder. [local] holds every saved note of the folder, [localDirs]
      * holds its folders, and [base] holds what both sides had after the last sync on this device.
-     * [pins] are the pinned notes of the folder now.
+     * [pins] are the pinned notes of the folder now. [trash] tells whether the folder has a
+     * `.trash` folder.
      */
     fun run(
         store: ObjStore,
@@ -423,7 +430,12 @@ object SyncEngine {
         device: String,
         base: Base,
         pins: Set<String> = emptySet(),
+        trash: Boolean = false,
     ): Outcome {
+        // A card or an app that is away can leave its empty folder. That is no delete of every note.
+        if (local.isEmpty() && localImages.isEmpty() && base.files.isNotEmpty() && !trash) {
+            throw SyncException("The notes folder is empty. Quire deleted nothing from the store. Open the folder again, or add a note and sync again.")
+        }
         val keys = openFormat(store, r, true)
         val m = readManifest(store, keys)
         val manifest = m.files
@@ -447,8 +459,13 @@ object SyncEngine {
         val here = TreeMap<String, Here>()
         for ((p, t) in local) here[p] = Here(t, null, Sign.sha256Hex(t))
         val stamps = TreeMap<String, ImgStamp>()
+        // Images that are here but that Quire did not read. They are no deleted images.
+        val unread = HashSet<String>()
         for ((p, img) in localImages) {
-            if (img.size > MAX_BYTES) continue
+            if (img.size > MAX_BYTES) {
+                unread += p
+                continue
+            }
             val old = base.stamps[p]
             val h = if (old != null && img.time > 0 && old.size == img.size && old.time == img.time) {
                 old.hash
@@ -456,6 +473,7 @@ object SyncEngine {
                 try {
                     Sign.sha256Hex(img.read())
                 } catch (e: Exception) {
+                    unread += p
                     continue
                 }
             }
@@ -467,7 +485,7 @@ object SyncEngine {
         paths.addAll(here.keys)
         paths.addAll(manifest.keys)
         paths.addAll(baseFiles.keys)
-        val taken = HashSet(paths)
+        val taken = HashSet(paths + unread)
         paths.removeAll { !syncable(it) }
 
         fun body(h: Here): ByteArray = h.note?.toByteArray(Charsets.UTF_8) ?: h.image!!.read()
@@ -487,6 +505,11 @@ object SyncEngine {
             val l = here[p]
             val e = manifest[p]
             val b = baseFiles[p]
+            if (p in unread) {
+                // Both sides stay as they are.
+                if (b != null) newBase[p] = b
+                continue
+            }
             when {
                 l != null && e != null && l.hash == e.hash -> newBase[p] = l.hash
                 l != null && e == null && b == l.hash -> {
@@ -576,6 +599,7 @@ object SyncEngine {
         pulls.mapTo(kept) { it.path }
         imagePulls.mapTo(kept) { it.path }
         kept.addAll(sets.keys)
+        kept.addAll(unread)
         fun holdsNotes(f: String) = kept.any { Md.inDir(it, f) }
         val dirsHere = localDirs.filter { syncableDir(it) }.toSet()
         val there = m.folders.filter { syncableDir(it) }.toSet()

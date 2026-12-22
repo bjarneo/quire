@@ -214,22 +214,32 @@ private fun RecentRow(vm: QuireViewModel, v: VaultRef) {
                 Column(
                     Modifier
                         .padding(start = 10.dp, top = 40.dp)
-                        .widthIn(min = 200.dp)
+                        .widthIn(min = 200.dp, max = 290.dp)
                         .floating(RoundedCornerShape(9.dp))
                         .padding(5.dp)
                 ) {
                     Mono(v.path, 11.sp, c.mute, Modifier.padding(start = 10.dp, end = 10.dp, top = 7.dp, bottom = 8.dp), lineHeight = 16.sp)
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .height(36.dp)
-                            .tap(RoundedCornerShape(6.dp)) {
-                                menu = false
-                                vm.forgetVault(v)
-                            }
-                            .padding(horizontal = 10.dp),
-                        contentAlignment = Alignment.CenterStart,
-                    ) { Txt("Remove from recent", 13.sp, c.ink) }
+                    if (vm.onlyInList(v)) {
+                        Txt(
+                            "These notes are only in Quire, so the folder stays in this list.",
+                            13.sp,
+                            c.ink2,
+                            Modifier.padding(start = 10.dp, end = 10.dp, bottom = 9.dp),
+                            lineHeight = 19.sp,
+                        )
+                    } else {
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .height(36.dp)
+                                .tap(RoundedCornerShape(6.dp)) {
+                                    menu = false
+                                    vm.forgetVault(v)
+                                }
+                                .padding(horizontal = 10.dp),
+                            contentAlignment = Alignment.CenterStart,
+                        ) { Txt("Remove from recent", 13.sp, c.ink) }
+                    }
                 }
             }
         }

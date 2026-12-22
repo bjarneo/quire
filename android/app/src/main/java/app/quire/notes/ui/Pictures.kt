@@ -62,7 +62,7 @@ object PicCache {
                     else -> Pic.Note("No image at ${label(src)}")
                 }
             }
-            decode(bytes) ?: Pic.Note("Could not show ${label(src)}: Quire can't draw this type of image.")
+            decode(bytes) ?: Pic.Note("Could not show ${label(src)}. The file is damaged, or Quire cannot draw this type of image.")
         }
         // A failed download can work later, so only images and missing files stay in the cache.
         if (pic is Pic.Ready || src !is ImageSource.Url) cache.put(key, pic)

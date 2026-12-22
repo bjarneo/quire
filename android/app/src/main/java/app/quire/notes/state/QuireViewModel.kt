@@ -27,9 +27,11 @@ import app.quire.notes.core.Html2Md
 import app.quire.notes.core.ImageSource
 import app.quire.notes.core.Images
 import app.quire.notes.core.Img
+import app.quire.notes.core.Links
 import app.quire.notes.core.Lock
 import app.quire.notes.core.LockKey
 import app.quire.notes.core.Md
+import app.quire.notes.core.Paths
 import app.quire.notes.core.Pins
 import app.quire.notes.core.Tabs
 import app.quire.notes.core.Release
@@ -191,8 +193,13 @@ class QuireViewModel(app: Application) : AndroidViewModel(app) {
         editedAt[p] = ++edits
     }
 
-    // Notes that move on disk right now. Their edits wait until the move is done.
+    // Counts the times that notes and folders came, went or changed their place. The disk follows a
+    // moment later, so a read of the folder that started before one of them is old.
+    private var changes = 0L
+
+    // Notes that move on disk right now, and new notes whose file is not there yet. Their edits wait.
     private val moving = HashSet<String>()
+    private val making = HashSet<String>()
     private var saveJob: Job? = null
     private var sessionJob: Job? = null
     private var resumedOnce = false
@@ -209,26 +216,6 @@ class QuireViewModel(app: Application) : AndroidViewModel(app) {
     // The person tapped Sync now, so the settings show how it went.
     private var syncManual = false
 
-    init {
-        // The settings load without the old shared remote folder. Saving them once removes it from storage too.
-        store.saveSettings(settings)
-        startUpdateChecks()
-        viewModelScope.launch {
-            val stored = withContext(io) { secrets.load() }
-            if (stored.isNotEmpty()) settings = mergeSecrets(settings, stored)
-            if (!store.sampleCreated) {
-                withContext(io) { writeSample(sampleDir()) }
-                store.sampleCreated = true
-                putVault(sampleRef(Sample.files.size), front = true)
-                store.saveSession(SAMPLE_ID, sampleSession())
-                store.lastVault = SAMPLE_ID
-                store.lastScreen = "vault"
-            }
-            val last = vaults.find { it.id == store.lastVault }
-            if (last != null && store.lastScreen == "vault") openVault(last) else screen = Screen.Welcome
-        }
-    }
-
     // ---- Vaults ----------------------------------------------------------------------------
 
     private fun vaultsDir() = File(ctx.filesDir, "vaults")
@@ -240,6 +227,15 @@ class QuireViewModel(app: Application) : AndroidViewModel(app) {
         dir.mkdirs()
         Sample.folders.forEach { File(dir, it).mkdirs() }
         Sample.files.forEach { (p, t) -> File(dir, p).also { it.parentFile?.mkdirs() }.writeText(t) }
+    }
+
+    /** Writes the sample notes again. Other notes stay. A sample note with another text goes to .trash first. */
+    private fun restoreSample(dir: File) {
+        if (dir.isDirectory) {
+            val f = LocalFs(dir)
+            for ((p, t) in f.load().files) if (p in Sample.files && t != Sample.files[p]) f.delete(p)
+        }
+        writeSample(dir)
     }
 
     private fun fsFor(ref: VaultRef): VaultFs =
@@ -255,6 +251,24 @@ class QuireViewModel(app: Application) : AndroidViewModel(app) {
         store.saveVaults(vaults)
     }
 
+    /**
+     * The folders with notes in the storage of the app that the list does not have. No other app
+     * shows these folders, so the list is the only way to their notes.
+     */
+    private fun lostFolders(): List<VaultRef> {
+        val known = vaults.map { it.location }.toSet()
+        val dirs = vaultsDir().listFiles { f -> f.isDirectory && f.absolutePath !in known } ?: return emptyList()
+        return dirs.sortedBy { it.name }.mapIndexedNotNull { i, d ->
+            val notes = d.walkTopDown().onEnter { it == d || !it.name.startsWith(".") }.count { it.isFile && Md.isNote(it.name) }
+            if (notes == 0) return@mapIndexedNotNull null
+            val id = if (d == sampleDir()) SAMPLE_ID else "v${System.currentTimeMillis()}-$i"
+            VaultRef(id, d.name, VaultKind.LOCAL, d.absolutePath, d.absolutePath, notes)
+        }
+    }
+
+    /** True for a folder that nobody can open again without the list. */
+    fun onlyInList(ref: VaultRef): Boolean = ref.kind == VaultKind.LOCAL && ref.count > 0
+
     fun shortPath(ref: VaultRef): String =
         if (ref.kind == VaultKind.LOCAL && ref.location.startsWith(vaultsDir().absolutePath)) {
             "~/vaults/" + File(ref.location).name
@@ -267,23 +281,40 @@ class QuireViewModel(app: Application) : AndroidViewModel(app) {
     private fun leaveVault() {
         flushAll()
         saveSession()
+        lockAll()
     }
 
+    /** Every unlocked note locks again. The next folder can have a note with the same path. */
+    private fun lockAll() {
+        val shown = active in unlocked
+        unlocked = emptyMap()
+        unlockError = null
+        if (shown) loadEditor(active, null)
+    }
+
+    // The folder that opens now. A tap on another folder takes its place.
+    private var opening: Job? = null
+
     fun openVault(ref: VaultRef, session: Session? = null) {
-        viewModelScope.launch {
+        opening?.cancel()
+        opening = viewModelScope.launch {
             leaveVault()
-            dirty.clear()
             val f = fsFor(ref)
             val loaded = try {
                 withContext(io) { f.load().also { f.displayPath } }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 fs = null
                 vault = null
                 screen = Screen.Welcome
                 store.lastScreen = "welcome"
-                flash("Quire can't open ${ref.name}. ${e.message ?: ""}".trim())
+                flash("Quire cannot open ${ref.name}. ${e.message ?: ""}".trim())
                 return@launch
             }
+            // What changed during the load belongs to the folder before: a word, a move, an unlock.
+            leaveVault()
+            dirty.clear()
             fs = f
             vault = ref.copy(path = f.displayPath, count = loaded.files.size)
             putVault(vault!!)
@@ -317,7 +348,9 @@ class QuireViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun createVault() {
-        val name = Md.safeName(creating ?: "").ifEmpty { "Untitled notebook" }
+        // The first tap takes the name, so a second tap makes no second folder.
+        val name = Md.safeName(creating ?: return).ifEmpty { "Untitled notebook" }
+        creating = null
         viewModelScope.launch {
             val dir = withContext(io) {
                 var d = File(vaultsDir(), name)
@@ -328,7 +361,6 @@ class QuireViewModel(app: Application) : AndroidViewModel(app) {
             }
             val ref = VaultRef("v" + System.currentTimeMillis(), dir.name, VaultKind.LOCAL, dir.absolutePath, dir.absolutePath, 0)
             putVault(ref)
-            creating = null
             openVault(ref)
         }
     }
@@ -388,13 +420,17 @@ class QuireViewModel(app: Application) : AndroidViewModel(app) {
     fun resetSample() {
         viewModelScope.launch {
             leaveVault()
+            try {
+                withContext(io) { restoreSample(sampleDir()) }
+            } catch (e: IOException) {
+                flash("Could not restore the sample notes. ${e.message ?: ""}".trim())
+                refresh()
+                return@launch
+            }
+            leaveVault()
             if (vault?.id == SAMPLE_ID) {
                 vault = null
                 fs = null
-            }
-            withContext(io) {
-                sampleDir().deleteRecursively()
-                writeSample(sampleDir())
             }
             putVault(sampleRef(Sample.files.size), front = vaults.none { it.id == SAMPLE_ID })
             store.saveSession(SAMPLE_ID, sampleSession())
@@ -429,16 +465,18 @@ class QuireViewModel(app: Application) : AndroidViewModel(app) {
     /** Reads the vault again, so edits from other apps show up. Unsaved edits win. */
     private fun refresh() {
         val f = fs ?: return
-        val v = vault ?: return
-        if (screen != Screen.Vault) return
+        if (vault == null || screen != Screen.Vault) return
         val since = edits
+        val before = changes
         viewModelScope.launch {
             val loaded = try {
                 withContext(io) { f.load() }
             } catch (e: Exception) {
                 return@launch
             }
-            if (vault?.id != v.id) return@launch
+            if (fs !== f) return@launch
+            // The read does not know a note that Quire made, renamed or deleted meanwhile, or a sync.
+            if (changes != before) return@launch refresh()
             if (loaded.images != images) images = loaded.images
             val merged = LinkedHashMap(loaded.files)
             for (p in dirty) files[p]?.let { merged[p] = it }
@@ -477,6 +515,9 @@ class QuireViewModel(app: Application) : AndroidViewModel(app) {
     // ---- Files -----------------------------------------------------------------------------
 
     private fun setStructure(f: Map<String, String>, dirs: Set<String> = folders) {
+        changes++
+        // The plain text of an unlocked note leaves memory with the note. A new note can take its path.
+        if (unlocked.keys.any { it !in f }) unlocked = unlocked.filterKeys { it in f }
         files = f
         folders = dirs
         names = Md.buildNames(f.keys)
@@ -504,36 +545,52 @@ class QuireViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * Writes every unsaved note on the background thread. After the writes, "On save" starts a
-     * sync. With [quiet], no sync starts, because the caller starts one.
+     * Writes every unsaved note on the background thread. A note that fails stays unsaved. After
+     * the writes, "On save" starts a sync. With [quiet], no sync starts, because the caller starts
+     * one.
      */
     fun flushAll(quiet: Boolean = false) {
         saveJob?.cancel()
         val f = fs ?: return
         if (dirty.isEmpty()) return
-        val batch = dirty.filter { it !in moving }.mapNotNull { p -> files[p]?.let { p to it } }
-        dirty.removeAll { it !in moving }
+        val ready = dirty.filter { it !in moving && it !in making }
+        val batch = ready.mapNotNull { p -> files[p]?.let { p to it } }
+        dirty.removeAll(ready)
         if (batch.isEmpty()) return
         ioScope.launch {
             for ((p, t) in batch) {
                 try {
-                    f.write(p, t)
+                    save(f, p, t)
                 } catch (e: Exception) {
-                    withContext(Dispatchers.Main) { flash("Couldn't save ${Md.base(p)}. ${e.message ?: ""}".trim()) }
+                    withContext(Dispatchers.Main) {
+                        // The note stays unsaved, so the next save tries again and a read of the folder keeps its text.
+                        if (fs === f && files[p] == t) dirty.add(p)
+                        flash("Could not save ${Md.base(p)}. ${e.message ?: ""}".trim())
+                    }
                 }
             }
             if (!quiet) withContext(Dispatchers.Main) { syncAfterSave() }
         }
     }
 
-    private fun disk(what: String, op: VaultFs.() -> Unit) {
+    /** Writes a note on the disk thread. In memory, the note gets the path that the storage gave it. */
+    private suspend fun save(f: VaultFs, p: String, text: String) {
+        val real = f.write(p, text)
+        if (real != p) withContext(Dispatchers.Main) {
+            if (fs !== f) return@withContext
+            changePath(p, real)
+            flushAll()
+        }
+    }
+
+    private fun disk(what: String, op: suspend VaultFs.() -> Unit) {
         val f = fs ?: return
         ioScope.launch {
             try {
                 f.op()
                 withContext(Dispatchers.Main) { syncAfterSave() }
             } catch (e: Exception) {
-                withContext(Dispatchers.Main) { flash("Couldn't $what. ${e.message ?: ""}".trim()) }
+                withContext(Dispatchers.Main) { flash("Could not $what. ${e.message ?: ""}".trim()) }
             }
         }
     }
@@ -629,36 +686,42 @@ class QuireViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun newNote(name: String? = null, inFolder: String? = null) {
         val f = fs ?: return
-        var folder = inFolder ?: settings.newFolder
-        if (inFolder == null && folder.isNotEmpty() && folder !in folderList()) folder = ""
+        val dirs = folderList()
+        var folder = Paths.spelled(inFolder ?: settings.newFolder, dirs)
+        if (inFolder == null && folder !in dirs) folder = ""
         val named = !name.isNullOrEmpty()
-        val bn = Md.safeName(if (named) name else "Untitled").ifEmpty { "Untitled" }
+        val title = Md.safeName(if (named) name else "Untitled").ifEmpty { "Untitled" }
+        val bn = f.nameFor(title)
         var p = Md.join(folder, "$bn.md")
         var n = 2
-        while (p in files) p = Md.join(folder, "$bn ${n++}.md")
-        val content = if (named) "# $bn\n\n" else ""
+        while (Paths.taken(p, files.keys)) p = Md.join(folder, "$bn ${n++}.md")
+        Paths.refusal(p, "notes")?.let { return flash(it) }
+        val content = if (named) "# $title\n\n" else ""
         setStructure(files + (p to content), folders + ancestors(p))
         val path = p
-        disk("create $bn") { write(path, content) }
+        place(path, "create $bn", making) { write(path, content) }
         screen = Screen.Vault
         settingsOpen = false
         openFile(p, OpenSel(content.length, content.length, focus = named && mode == Mode.Source))
         if (!named) {
-            renaming = true
-            renameVal = TextFieldValue(bn, TextRange(0, bn.length))
+            showRename(p)
             setModeInternal(Mode.Source)
             focus = false
         }
         updateCount()
     }
 
-    /** Creates a note from a typed path such as "Drafts/Idea". Missing folders are made too. */
+    /**
+     * Creates a note from a typed path such as "Drafts/Idea". Missing folders are made too. A name
+     * alone goes in the folder from settings.
+     */
     fun newNoteAtPath(typed: String) {
-        val parts = typed.split('/').map { Md.safeName(it) }.filter { it.isNotEmpty() }
-        if (parts.isEmpty()) return
-        val name = parts.last().replace(Regex("""\.md$""", RegexOption.IGNORE_CASE), "").ifEmpty { return }
-        newNote(name, parts.dropLast(1).joinToString("/"))
+        val (dir, name) = Paths.split(typed) ?: return
+        newNote(name, if (typed.contains('/')) dir else null)
     }
+
+    /** The name of the file or the folder for a typed name, as the open folder gives it. */
+    private fun fileName(typed: String): String = Md.safeName(typed).let { fs?.nameFor(it) ?: it }
 
     private fun where(dir: String) = if (dir.isEmpty()) "the folder root" else "$dir/"
 
@@ -683,20 +746,20 @@ class QuireViewModel(app: Application) : AndroidViewModel(app) {
     fun commitNewFolder() {
         val parent = newFolderParent ?: return
         newFolderParent = null
-        val name = Md.safeName(newFolderName.text)
+        val name = fileName(newFolderName.text)
         if (name.isEmpty()) return
-        if (name.startsWith(".")) {
-            flash("Quire hides folders that start with a dot. Pick another name.")
-            return
-        }
         val path = Md.join(parent, name)
-        if (folderList().any { it.equals(path, ignoreCase = true) }) {
+        Paths.refusal(path, "folders")?.let { return flash(it) }
+        if (Paths.taken(path, folderList())) {
             flash("A folder named $name is already in ${where(parent)}.")
             return
         }
         setStructure(files, folders + path)
         expanded = expanded + path
-        disk("create the folder $name") { mkdirs(path) }
+        disk("create the folder $name") {
+            // The folder has another name on disk, so the tree shows what is there.
+            if (mkdirs(path) != path) withContext(Dispatchers.Main) { refresh() }
+        }
         persistSession()
     }
 
@@ -710,7 +773,7 @@ class QuireViewModel(app: Application) : AndroidViewModel(app) {
      * disk first, so the trash holds their last text. The tabs of the notes close.
      */
     fun deleteFolder(dir: String) {
-        if (dir.isEmpty() || fs == null) return
+        if (dir.isEmpty() || fs == null || moving.any { Md.inDir(it, dir) && isMoving(it) }) return
         flushAll()
         val gone = files.keys.filter { Md.inDir(it, dir) }.toSet()
         dirty.removeAll(gone)
@@ -744,58 +807,89 @@ class QuireViewModel(app: Application) : AndroidViewModel(app) {
      * Links that spell out the old path change to the new path. Links by name keep working as they are.
      */
     fun moveNote(path: String, dir: String) {
-        val f = fs ?: return
-        if (path !in files) return
+        if (path !in files || isMoving(path)) return
         val np = Md.join(dir, path.substringAfterLast('/'))
         if (np == path) return
-        if (files.keys.any { it != path && it.equals(np, ignoreCase = true) }) {
+        if (Paths.taken(np, files.keys - path)) {
             flash("${Md.base(np)} is already in ${where(dir)}. Quire did not move the note.")
             return
         }
+        place(path, "move ${Md.base(path)}", moving) { move(path, np) }
+    }
+
+    /**
+     * Gives the note [p] its place on disk with [op], and then in memory the path that [op]
+     * answers. When it fails, the note keeps its path. The note is in [waits] until it is done, so
+     * its edits go to disk after it.
+     */
+    private fun place(p: String, what: String, waits: MutableSet<String>, op: VaultFs.() -> String) {
+        val f = fs ?: return
         flushAll()
-        moving.add(path)
-        viewModelScope.launch {
-            try {
-                withContext(io) { f.move(path, np) }
+        val saved = files[p]
+        waits.add(p)
+        ioScope.launch {
+            val done = try {
+                Result.success(f.op())
             } catch (e: Exception) {
-                moving.remove(path)
-                flash("Couldn't move ${Md.base(path)}. ${e.message ?: ""}".trim())
-                return@launch
+                Result.failure(e)
             }
-            moving.remove(path)
-            applyMove(path, np)
-            syncAfterSave()
+            withContext(Dispatchers.Main) {
+                waits.remove(p)
+                if (fs !== f) return@withContext
+                // A sync can write the note too. The new place gets the text that the app shows.
+                if (p in files && files[p] != saved) dirty.add(p)
+                done.onSuccess { if (it != p) changePath(p, it) }
+                    .onFailure { e -> flash("Could not $what. ${e.message ?: ""}".trim()) }
+                flushAll()
+                if (done.isSuccess) syncAfterSave()
+            }
         }
     }
 
-    private fun applyMove(old: String, np: String) {
+    /** True, with a message, while the disk still gives the note [p] its new place. */
+    private fun isMoving(p: String): Boolean {
+        if (p !in moving) return false
+        flash("Quire is still moving ${Md.base(p)}. Try again in a moment.")
+        return true
+    }
+
+    /**
+     * Gives the note [old] the path [np] in memory: its links, tabs, pins and unlocked text. The
+     * open note keeps its caret. Notes whose links changed are unsaved after it.
+     */
+    private fun changePath(old: String, np: String) {
         if (old !in files) return
-        val oldFull = Md.stripExt(old)
-        val newFull = Md.stripExt(np)
-        // A link by name still resolves after the move. Only a link with the folder in it needs a new path.
-        val rewrite = settings.updateLinks && oldFull.contains('/')
-        val re = Regex("""\[\[""" + Regex.escape(oldFull) + """(\|[^\]]*)?\]\]""", RegexOption.IGNORE_CASE)
+        val after = Md.buildNames(files.keys - old + np)
+        val (from, to) = Md.dir(old) to Md.dir(np)
+        // The note keeps its images in the new folder.
+        fun moved(t: String) = if (settings.updateLinks && from != to) Images.moveNote(t, from, to, images.keys) else t
         val nf = LinkedHashMap<String, String>()
         val changed = ArrayList<String>()
         for ((p, t) in files) {
-            val t2 = if (rewrite) re.replace(t) { "[[" + newFull + (it.groups[1]?.value ?: "") + "]]" } else t
+            val t2 = if (settings.updateLinks) Links.follow(if (p == old) moved(t) else t, old, np, names, after) else t
             val key = if (p == old) np else p
             nf[key] = t2
             if (t2 != t) changed.add(key)
         }
-        val wasDirty = dirty.remove(old)
-        unlocked[old]?.let { unlocked = unlocked - old + (np to it) }
+        if (dirty.remove(old)) changed.add(np)
+        unlocked[old]?.let { u ->
+            val text = moved(u.text)
+            unlocked = unlocked - old + (np to Unlocked(u.key, text))
+            if (text != u.text) {
+                nf[np] = Lock.seal(u.key, text)
+                changed.add(np)
+            }
+        }
         setStructure(nf, folders + ancestors(np))
         tabs = tabs.map { if (it == old) np else it }
         recent = recent.map { if (it == old) np else it }
         pinned = Pins.rename(pinned, old, np)
-        expanded = expanded + ancestors(np)
+        if (Md.dir(old) != Md.dir(np)) expanded = expanded + ancestors(np)
+        if (renameOf == old) renameOf = np
         if (active == old) active = np
-        // The open note may be the moved one or one whose links changed. The editor must show the new text.
-        active?.let { a -> (unlocked[a]?.text ?: nf[a])?.let { t -> if (editor.text != t) editor = TextFieldValue(t, shiftSelection(editor, t)) } }
-        if (wasDirty) markDirty(np)
+        // The open note may be the one with the new path or one whose links changed. The editor must show the new text.
+        active?.let { a -> textOf(a).let { t -> if (editor.text != t) editor = TextFieldValue(t, shiftSelection(editor, t)) } }
         changed.forEach { markDirty(it) }
-        flushAll()
         persistSession()
     }
 
@@ -814,10 +908,14 @@ class QuireViewModel(app: Application) : AndroidViewModel(app) {
         return TextRange(map(v.selection.start), map(v.selection.end))
     }
 
-    /** Moves the note [path] to .trash. Without a path, it deletes the active note. */
+    /**
+     * Moves the note [path] to .trash. Without a path, it deletes the active note. Unsaved text
+     * goes to disk first, so the trash holds the last text.
+     */
     fun deleteNote(path: String? = null) {
         val p = path ?: active ?: return
-        if (p !in files) return
+        if (p !in files || isMoving(p)) return
+        flushAll()
         unlocked = unlocked - p
         pinned = Pins.remove(pinned, p)
         dirty.remove(p)
@@ -839,12 +937,13 @@ class QuireViewModel(app: Application) : AndroidViewModel(app) {
 
     fun openToday() {
         val d = LocalDate.now()
-        val p = "Journal/$d.md"
+        val dir = Paths.spelled("Journal", folderList())
+        val p = "$dir/$d.md"
         val existing = files[p]
         if (existing == null) {
             val c = "# ${d.format(DateTimeFormatter.ofPattern("EEEE d MMMM", Locale.UK))}\n\n#journal\n\n"
-            setStructure(files + (p to c), folders + "Journal")
-            disk("create today's entry") { write(p, c) }
+            setStructure(files + (p to c), folders + dir)
+            place(p, "create today's entry", making) { write(p, c) }
             openFile(p, OpenSel(c.length, c.length, forceSource = true, focus = true))
             updateCount()
         } else {
@@ -856,8 +955,8 @@ class QuireViewModel(app: Application) : AndroidViewModel(app) {
         val t = name.split('|')[0].trim()
         // An image file is no note, so a link to it never makes one.
         if (t.isEmpty() || Md.isImage(t)) return
-        val p = Md.resolve(names, t)
-        if (p != null) openFile(p) else newNote(t)
+        val p = Paths.note(names, t)
+        if (p != null) openFile(p) else newNoteAtPath(t)
     }
 
     /** Close other tabs: only [keep] stays open, and it becomes the active note. Closed notes lock again. */
@@ -920,11 +1019,18 @@ class QuireViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun startRename() {
-        val a = active ?: return
-        val b = Md.base(a)
+    // The note that the name field belongs to. A sync or another app can close that note while the field shows.
+    private var renameOf: String? = null
+
+    private fun showRename(p: String) {
+        val b = Md.base(p)
+        renameOf = p
         renameVal = TextFieldValue(b, TextRange(0, b.length))
         renaming = true
+    }
+
+    fun startRename() {
+        showRename(active ?: return)
     }
 
     fun cancelRename() {
@@ -933,48 +1039,19 @@ class QuireViewModel(app: Application) : AndroidViewModel(app) {
 
     fun commitRename() {
         if (!renaming) return
-        val old = active
-        if (old == null) {
-            renaming = false
-            return
-        }
-        val v = Md.safeName(renameVal.text)
-        val np = Md.join(Md.dir(old), "$v.md")
-        if (v.isEmpty() || np == old || np in files) {
-            renaming = false
-            return
-        }
-        val oldBase = Md.base(old)
-        val nf = LinkedHashMap<String, String>()
-        val changed = ArrayList<String>()
-        for ((p, t) in files) {
-            val t2 = if (settings.updateLinks) Md.rewriteLinks(t, oldBase, v) else t
-            val key = if (p == old) np else p
-            nf[key] = t2
-            if (p != old && t2 != t) changed.add(key)
-        }
-        val activeText = nf.getValue(np)
-        val writeActive = dirty.remove(old) || activeText != files[old]
-        // An unlocked note keeps its plain text under the new name. The disk gets the sealed text.
-        val u = unlocked[old]
-        if (u != null) unlocked = unlocked - old + (np to u)
-        val shown = u?.text ?: activeText
-        setStructure(nf)
-        tabs = tabs.map { if (it == old) np else it }
-        recent = recent.map { if (it == old) np else it }
-        pinned = Pins.rename(pinned, old, np)
-        active = np
         renaming = false
-        if (editor.text != shown) {
-            editor = TextFieldValue(shown, shiftSelection(editor, shown))
+        val old = active ?: return
+        if (old != renameOf) return
+        val v = fileName(Paths.noteName(renameVal.text))
+        val dir = Md.dir(old)
+        val np = Md.join(dir, "$v.md")
+        if (v.isEmpty() || np == old || isMoving(old)) return
+        Paths.refusal(np, "notes")?.let { return flash(it) }
+        if (Paths.taken(np, files.keys - old)) {
+            flash("A note named $v is already in ${where(dir)}.")
+            return
         }
-        disk("rename $oldBase") {
-            rename(old, np)
-            if (writeActive) write(np, activeText)
-        }
-        changed.forEach { markDirty(it) }
-        flushAll()
-        persistSession()
+        place(old, "rename ${Md.base(old)}", moving) { rename(old, np) }
     }
 
     // ---- Editor ----------------------------------------------------------------------------
@@ -1129,11 +1206,7 @@ class QuireViewModel(app: Application) : AndroidViewModel(app) {
     fun caretLink(): Pair<IntRange, String>? {
         if (mode != Mode.Source || active == null) return null
         val doc = editor.text
-        val pos = editor.selection.start.coerceIn(0, doc.length)
-        val ls = if (pos == 0) 0 else doc.lastIndexOf('\n', pos - 1) + 1
-        val le = doc.indexOf('\n', pos).let { if (it < 0) doc.length else it }
-        val r = Md.linkAt(doc.substring(ls, le), pos - ls) ?: return null
-        return IntRange(r.first.first + ls, r.first.last + ls) to r.second
+        return Md.linkAt(doc, editor.selection.start.coerceIn(0, doc.length))
     }
 
     // ---- Modes and panels ------------------------------------------------------------------
@@ -1338,7 +1411,7 @@ class QuireViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setCheckUpdates(on: Boolean) = updateSettings { it.copy(checkUpdates = on) }
 
-    /** Check now in the settings. It says "Quire is up to date." or shows the Update button. */
+    /** Check now in the settings. It shows the Update button, or it says what it found. */
     fun checkNow() {
         if (!updatesAllowed || checking) return
         checking = true
@@ -1349,7 +1422,10 @@ class QuireViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Asks GitHub for the latest release. A failed check stays quiet and tries again later. */
+    /**
+     * Asks GitHub for the latest release. A check that Quire starts itself stays quiet when it
+     * fails, and runs again later. A check from the settings says that it failed.
+     */
     private suspend fun checkUpdate(manual: Boolean) {
         lastCheck = SystemClock.elapsedRealtime()
         val got = withContext(Dispatchers.IO) {
@@ -1362,6 +1438,8 @@ class QuireViewModel(app: Application) : AndroidViewModel(app) {
         got.onSuccess { r ->
             update = r?.takeIf { Update.newer(it.version, appVersion) }
             if (manual && update == null) updateNote = "Quire is up to date."
+        }.onFailure {
+            if (manual) updateNote = "GitHub did not answer. Check the connection and try again."
         }
     }
 
@@ -1430,11 +1508,13 @@ class QuireViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
             }
+            if (part.length() == 0L || !part.renameTo(out)) throw IOException("The download is not complete.")
+            return out
         } finally {
             c.disconnect()
+            // After a failure, the part would take the room of the notes on a full disk.
+            part.delete()
         }
-        if (part.length() == 0L || !part.renameTo(out)) throw IOException("The download is not complete.")
-        return out
     }
 
     private fun canInstall(): Boolean =
@@ -1666,7 +1746,7 @@ class QuireViewModel(app: Application) : AndroidViewModel(app) {
     /** The bytes of an image. Call it off the main thread. Web images download, up to 50 MB. */
     fun imageBytes(src: ImageSource): ByteArray = when (src) {
         is ImageSource.Vault -> (fs ?: throw IOException("No folder is open.")).readBytes(src.path)
-        is ImageSource.Path -> File(src.path).also { if (it.length() > Images.MAX_BYTES) throw IOException("The image is larger than 50 MB.") }.readBytes()
+        is ImageSource.Path -> Images.read(src.path)
         is ImageSource.Url -> download(src.url)
         is ImageSource.Missing -> throw FileNotFoundException("No image at ${src.src}")
     }
@@ -1709,7 +1789,8 @@ class QuireViewModel(app: Application) : AndroidViewModel(app) {
             flash("Unlock the note first, then add the image to it.")
             return
         }
-        if (uris.isEmpty()) return
+        if (uris.isEmpty() || isMoving(note)) return
+        val dir = Paths.spelled(Images.ATTACHMENTS, folderList())
         val known = images.keys.toMutableSet()
         viewModelScope.launch {
             var message: String? = null
@@ -1749,10 +1830,8 @@ class QuireViewModel(app: Application) : AndroidViewModel(app) {
                                 if (out.size() > Images.MAX_BYTES) throw IOException("$name is larger than 50 MB, so Quire did not add it.")
                             }
                             out.toByteArray()
-                        } ?: throw IOException("Quire can't read $name.")
-                        val file = Md.uniqueName(name) { "${Images.ATTACHMENTS}/$it" in known }
-                        val rel = "${Images.ATTACHMENTS}/$file"
-                        f.writeBytes(rel, bytes)
+                        } ?: throw IOException("Quire cannot read $name.")
+                        val rel = f.writeBytes(Md.join(dir, Md.uniqueName(name) { Paths.taken(Md.join(dir, it), known) }), bytes)
                         known.add(rel)
                         added[rel] = Stamp(bytes.size.toLong(), System.currentTimeMillis())
                     } catch (e: Exception) {
@@ -1763,14 +1842,19 @@ class QuireViewModel(app: Application) : AndroidViewModel(app) {
             message?.let { flash(it) }
             if (added.isEmpty()) return@launch
             images = images + added
-            folders = folders + Images.ATTACHMENTS
+            folders = folders + added.keys.map { Md.dir(it) }
             linkImages(added.keys.toList(), note)
             syncAfterSave()
         }
     }
 
-    /** Writes `![name](path)` lines at the caret, each on a line of its own. */
+    /** Writes `![name](path)` lines at the caret, each on a line of its own. The note can be locked or closed by now. */
     private fun linkImages(rels: List<String>, note: String) {
+        if (note !in files) return
+        if (noteLocked(note)) {
+            flash("${Md.base(note)} is locked now, so Quire did not add the image to it. The file is in ${Md.dir(rels[0])}.")
+            return
+        }
         if (active == note) {
             val v = editor
             val a = v.selection.min.coerceIn(0, v.text.length)
@@ -1781,8 +1865,8 @@ class QuireViewModel(app: Application) : AndroidViewModel(app) {
             applyEdit(TextFieldValue(v.text.substring(0, a) + ins + v.text.substring(b), TextRange(a + ins.length)))
             if (mode == Mode.Source) pendingEditorFocus = true
         } else {
-            // The note is no longer open, so the images go at its end.
-            val t = files[note] ?: return
+            // Another note is in front, so the images go at the end.
+            val t = textOf(note)
             setDoc(note, t + Images.linkText(rels, Md.dir(note), t.lastOrNull(), null))
         }
     }
@@ -1931,7 +2015,7 @@ class QuireViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 // An image is read only when its stamp changed since the last sync.
                 val pics = local.images.mapValues { (p, st) -> LocalImage(st.size, st.time) { f.readBytes(p) } }
-                val out = withContext(Dispatchers.IO) { SyncEngine.run(r, local.files, pics, local.folders, device, SyncEngine.loadBase(bf), sent) }
+                val out = withContext(Dispatchers.IO) { SyncEngine.run(r, local.files, pics, local.folders, device, SyncEngine.loadBase(bf), sent, local.trash) }
                 Result.success(out to local)
             } catch (e: CancellationException) {
                 throw e
@@ -1983,16 +2067,16 @@ class QuireViewModel(app: Application) : AndroidViewModel(app) {
             var failed: String? = null
             for ((p, t) in plan.writes) {
                 try {
-                    f.write(p, t)
+                    save(f, p, t)
                 } catch (e: Exception) {
-                    failed = "Couldn't save ${Md.base(p)}. ${e.message ?: ""}".trim()
+                    failed = "Could not save ${Md.base(p)}. ${e.message ?: ""}".trim()
                 }
             }
             for (p in plan.deletes) {
                 try {
                     f.delete(p)
                 } catch (e: Exception) {
-                    failed = "Couldn't move ${Md.base(p)} to .trash. ${e.message ?: ""}".trim()
+                    failed = "Could not move ${Md.base(p)} to .trash. ${e.message ?: ""}".trim()
                 }
             }
             // Images: written when the file here is still what the sync saw, or else as a copy.
@@ -2008,28 +2092,28 @@ class QuireViewModel(app: Application) : AndroidViewModel(app) {
                 try {
                     f.writeBytes(p, b)
                 } catch (e: Exception) {
-                    failed = "Couldn't save ${p.substringAfterLast('/')}. ${e.message ?: ""}".trim()
+                    failed = "Could not save ${p.substringAfterLast('/')}. ${e.message ?: ""}".trim()
                 }
             }
             for (p in pics.deletes) {
                 try {
                     f.delete(p)
                 } catch (e: Exception) {
-                    failed = "Couldn't move ${p.substringAfterLast('/')} to .trash. ${e.message ?: ""}".trim()
+                    failed = "Could not move ${p.substringAfterLast('/')} to .trash. ${e.message ?: ""}".trim()
                 }
             }
             for (d in plan.mkdirs) {
                 try {
                     f.mkdirs(d)
                 } catch (e: Exception) {
-                    failed = "Couldn't create the folder ${d.substringAfterLast('/')}. ${e.message ?: ""}".trim()
+                    failed = "Could not create the folder ${d.substringAfterLast('/')}. ${e.message ?: ""}".trim()
                 }
             }
             for (d in plan.rmdirs) {
                 try {
                     f.deleteDir(d)
                 } catch (e: Exception) {
-                    failed = "Couldn't move the folder ${d.substringAfterLast('/')} to .trash. ${e.message ?: ""}".trim()
+                    failed = "Could not move the folder ${d.substringAfterLast('/')} to .trash. ${e.message ?: ""}".trim()
                 }
             }
             try {
@@ -2244,7 +2328,7 @@ class QuireViewModel(app: Application) : AndroidViewModel(app) {
             val paths = files.keys
             val list: List<Pair<String, List<Int>>> = if (q.isEmpty()) {
                 val rec = recent.filter { it in files }
-                (rec + paths.filter { it !in rec }.sorted()).map { it to emptyList() }
+                (rec + paths.filter { it !in rec }.sortedWith { a, b -> Md.collator.compare(a, b) }).map { it to emptyList() }
             } else {
                 paths.mapNotNull { x ->
                     val f = Md.fuzzy(q, Md.base(x))
@@ -2256,18 +2340,11 @@ class QuireViewModel(app: Application) : AndroidViewModel(app) {
                 }.sortedByDescending { it.third }.map { it.first to it.second }
             }
             list.take(50).forEach { (x, idx) -> items.add(PalItem(segs(Md.base(x), idx), Md.dir(x)) { openFile(x) }) }
-            val typedPath = q.contains('/')
-            val exists = if (typedPath) {
-                val want = q.trim('/').removeSuffix(".md")
-                paths.any { Md.stripExt(it).equals(want, ignoreCase = true) }
-            } else {
-                paths.any { Md.base(it).equals(q, ignoreCase = true) }
-            }
-            if (q.isNotEmpty() && !exists) {
+            if (q.isNotEmpty() && Paths.note(names, q) == null) {
                 val name = q
                 items.add(PalItem(listOf(Seg("Create note “$name”", false)), "new") {
                     palette = null
-                    if (typedPath) newNoteAtPath(name) else newNote(name)
+                    newNoteAtPath(name)
                 })
             }
         } else {
@@ -2390,5 +2467,35 @@ class QuireViewModel(app: Application) : AndroidViewModel(app) {
             else -> return false
         }
         return true
+    }
+
+    // ---- Start -----------------------------------------------------------------------------
+
+    // The start is the last part of the class, because Kotlin sets the properties from top to
+    // bottom. A property below this point still has no value when the start runs.
+    init {
+        // The settings load without the old shared remote folder. Saving them once removes it from storage too.
+        store.saveSettings(settings)
+        startUpdateChecks()
+        viewModelScope.launch {
+            val stored = withContext(io) { secrets.load() }
+            if (stored.isNotEmpty()) settings = mergeSecrets(settings, stored)
+            if (!store.sampleCreated) {
+                try {
+                    withContext(io) { writeSample(sampleDir()) }
+                    store.sampleCreated = true
+                    putVault(sampleRef(Sample.files.size), front = true)
+                    store.saveSession(SAMPLE_ID, sampleSession())
+                    store.lastVault = SAMPLE_ID
+                    store.lastScreen = "vault"
+                } catch (e: IOException) {
+                    // The disk can be full. The next start tries again.
+                    flash("Could not write the sample notes. ${e.message ?: ""}".trim())
+                }
+            }
+            withContext(io) { lostFolders() }.forEach { putVault(it) }
+            val last = vaults.find { it.id == store.lastVault }
+            if (last != null && store.lastScreen == "vault") openVault(last) else screen = Screen.Welcome
+        }
     }
 }

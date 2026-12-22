@@ -7,13 +7,17 @@ import app.quire.notes.core.sync.SyncEngine
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import java.io.File
-import java.nio.file.Files
 
 class FolderDeleteTest {
+    @get:Rule
+    val scratch = TemporaryFolder()
+
     private fun vault(): File {
-        val root = Files.createTempDirectory("quire-folder-delete").toFile()
+        val root = scratch.newFolder()
         fun put(p: String, t: String) = File(root, p).also { it.parentFile?.mkdirs() }.writeText(t)
         put("Drafts/Keep.md", "# Keep")
         put("Drafts/Old/A.md", "# A")

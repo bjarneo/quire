@@ -540,19 +540,6 @@ object Html2Md {
         return out.joinToString("\n\n")
     }
 
-    /**
-     * True when [at] is inside a fenced code block of [text]. The line of the caret counts
-     * only when it ends before the caret. Follows in_code_block in desktop/src/images.rs.
-     */
-    fun inCodeBlock(text: String, at: Int): Boolean {
-        val before = text.substring(0, at.coerceIn(0, text.length))
-        val fences = before.split('\n').count { l ->
-            val t = trimStart(l)
-            t.startsWith("```") || t.startsWith("~~~")
-        }
-        return fences % 2 == 1
-    }
-
     /** One web address and nothing else. */
     fun isWebAddress(s: String): Boolean =
         (s.startsWith("https://") || s.startsWith("http://")) && s.toByteArray(Charsets.UTF_8).size > 8 && s.none { ws(it) }
@@ -566,7 +553,7 @@ object Html2Md {
     fun pasteText(text: String, a0: Int, b0: Int, html: String?, plain: String): String? {
         val a = minOf(a0, b0).coerceIn(0, text.length)
         val b = maxOf(a0, b0).coerceIn(0, text.length)
-        if (inCodeBlock(text, a)) return null
+        if (Md.inCode(text, a)) return null
         val insert = if (html != null && hasFormatting(html)) {
             convert(html)
         } else {

@@ -1,5 +1,9 @@
 package app.quire.notes.core
 
+import java.io.File
+import java.io.FileNotFoundException
+import java.io.IOException
+
 /** Where the pixels of an image in a note come from. */
 sealed class ImageSource {
     /** A file in the notes folder, by its path relative to the folder. */
@@ -46,12 +50,53 @@ object Images {
         }
         if (src.startsWith("file://")) return ImageSource.Path(src.removePrefix("file://"))
         if (src.startsWith("/")) return ImageSource.Path(src)
+        return find(noteDir, src, all.toSet())?.let { ImageSource.Vault(it) } ?: ImageSource.Missing(src)
+    }
+
+    /**
+     * The image file that the path [src] means in a note in the folder [dir]: relative to the note,
+     * as Markdown means it, then relative to the notes folder.
+     */
+    private fun find(dir: String, src: String, known: Set<String>): String? =
+        listOf(dir, "").firstNotNullOfOrNull { base -> Md.resolvePath(base, src)?.takeIf { it in known } }
+
+    /**
+     * The text of a note that moves from the folder [from] to [to]. A relative image path that does
+     * not find its image from there changes. [all] holds the image files of the notes folder.
+     */
+    fun moveNote(text: String, from: String, to: String, all: Collection<String>): String {
         val known = all.toSet()
-        for (base in listOf(noteDir, "")) {
-            val rel = Md.resolvePath(base, src) ?: continue
-            if (rel in known) return ImageSource.Vault(rel)
+        val out = StringBuilder(text.length)
+        var done = 0
+        var next = text.indexOf("![")
+        while (next >= 0) {
+            val at = next
+            next = text.indexOf("![", at + 2)
+            if (at < done) continue
+            val (img, used) = Md.imageAt(text.substring(at).substringBefore('\n')) ?: continue
+            val file = if (img.embed) continue else find(from, img.src, known) ?: continue
+            if (find(to, img.src, known) == file || Md.inCode(text, at)) continue
+            // The alt text and the title stay as they are.
+            val start = at + 2 + img.alt.length + 2
+            val end = at + used - 1
+            val raw = text.substring(start, end)
+            val title = if (raw.trimStart().startsWith("<")) -1 else raw.indexOf(" \"")
+            out.append(text, done, start).append(Md.linkPath(Md.relative(to, file)))
+            done = if (title < 0) end else start + title
         }
-        return ImageSource.Missing(src)
+        return out.append(text, done, text.length).toString()
+    }
+
+    /**
+     * The bytes of an image outside the notes folder, at the absolute path [path]. A device such
+     * as /dev/zero has no end, and the files in /proc give no size, so only a file with a size
+     * counts.
+     */
+    fun read(path: String): ByteArray {
+        val file = File(path)
+        if (!file.isFile || file.length() == 0L) throw FileNotFoundException("No image at $path")
+        if (file.length() > MAX_BYTES) throw IOException("The image is larger than 50 MB.")
+        return file.readBytes()
     }
 
     /**

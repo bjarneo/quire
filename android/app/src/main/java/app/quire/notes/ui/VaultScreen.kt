@@ -72,6 +72,7 @@ import androidx.compose.ui.draganddrop.toAndroidDragEvent
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -98,11 +99,13 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.quire.notes.core.Md
+import app.quire.notes.core.Paths
 import app.quire.notes.state.Mode
 import app.quire.notes.state.QuireViewModel
 import java.text.NumberFormat
 import kotlin.math.max
 import kotlin.math.roundToInt
+import kotlinx.coroutines.flow.drop
 
 @Composable
 fun VaultScreen(vm: QuireViewModel) {
@@ -112,6 +115,12 @@ fun VaultScreen(vm: QuireViewModel) {
     LaunchedEffect(drawer) {
         snapshotFlow { drawer.currentValue }.collect { if (it == DrawerValue.Closed && vm.drawerOpen) vm.drawerOpen = false }
     }
+    // The drawer drops its panels while it is closed, so the places of its long lists live here.
+    val tree = rememberLazyListState()
+    val hits = rememberLazyListState()
+    // New search results start at the top. The search field is in that list too. scrollToItem measures
+    // the list at once, which restarts the keyboard and loses letters, so this waits for the next layout.
+    LaunchedEffect(hits) { snapshotFlow { vm.query }.drop(1).collect { if (hits.canScrollBackward) hits.requestScrollToItem(0) } }
     // A note menu action from the drawer, such as Rename, runs when the drawer is closed.
     LaunchedEffect(drawer) {
         snapshotFlow { vm.afterDrawer != null && drawer.currentValue == DrawerValue.Closed && !drawer.isAnimationRunning }
@@ -160,8 +169,11 @@ fun VaultScreen(vm: QuireViewModel) {
             scrimColor = c.scrim,
             drawerContent = {
                 ModalDrawerSheet(
-                    modifier = Modifier.width(300.dp).drawBehind {
-                        drawLine(c.line, Offset(size.width - 0.5f, 0f), Offset(size.width - 0.5f, size.height), 1.dp.toPx())
+                    // The border is inside the drawer, so a closed drawer leaves no line on the screen.
+                    modifier = Modifier.width(300.dp).drawWithContent {
+                        drawContent()
+                        val x = size.width - 1.dp.toPx() / 2
+                        drawLine(c.line, Offset(x, 0f), Offset(x, size.height), 1.dp.toPx())
                     },
                     drawerShape = RectangleShape,
                     drawerContainerColor = c.side,
@@ -169,7 +181,7 @@ fun VaultScreen(vm: QuireViewModel) {
                     drawerTonalElevation = 0.dp,
                 ) {
                     // Compose the panels only while the drawer shows, so typing stays fast.
-                    if (drawer.isOpen || drawer.isAnimationRunning || vm.drawerOpen) Sidebar(vm)
+                    if (drawer.isOpen || drawer.isAnimationRunning || vm.drawerOpen) Sidebar(vm, tree, hits)
                 }
             },
         ) {
@@ -230,10 +242,12 @@ private fun EditorArea(vm: QuireViewModel, screenH: Dp) {
 @Composable
 private fun BottomVeil(solid: Dp, fade: Dp) {
     val bg = LocalQ.current.bg
-    val top = fade / (solid + fade)
-    // An ease in and out, in five steps. A straight ramp shows its two ends as edges.
-    val stops = listOf(0f to 0f, 0.25f to 0.14f, 0.5f to 0.5f, 0.75f to 0.86f, 1f to 1f).map { (t, a) -> t * top to bg.copy(alpha = a) }
-    Box(Modifier.fillMaxWidth().height(solid + fade).background(Brush.verticalGradient(*stops.toTypedArray(), 1f to bg)))
+    Column(Modifier.fillMaxWidth()) {
+        // Slow at the top, then faster. A straight ramp shows its start as an edge.
+        val ramp = Brush.verticalGradient(0f to bg.copy(alpha = 0f), 0.5f to bg.copy(alpha = 0.36f), 1f to bg)
+        Box(Modifier.fillMaxWidth().height(fade).background(ramp))
+        Box(Modifier.fillMaxWidth().height(solid).background(bg))
+    }
 }
 
 private fun num(n: Int): String = NumberFormat.getIntegerInstance().format(n)
@@ -467,7 +481,7 @@ private fun StatusBar(vm: QuireViewModel) {
     // The text of a locked note is sealed, so it has no place and no words to show.
     val locked = vm.active?.let { vm.noteLocked(it) } == true
     val link = if (!preview && !locked) vm.caretLink() else null
-    val hint = link?.let { (if (Md.resolve(vm.names, it.second) != null) "tap to open “" else "tap to create “") + it.second + "”" }
+    val hint = link?.let { (if (Paths.note(vm.names, it.second) != null) "tap to open “" else "tap to create “") + it.second + "”" }
     Row(
         Modifier
             .fillMaxWidth()

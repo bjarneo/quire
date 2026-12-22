@@ -46,10 +46,10 @@ class MdTableTest {
     @Test
     fun tableLinesMatchBlocks() {
         val t = "Text\n| a | b |\n| - | - |\n| 1 | 2 |\n\n```\n| x |\n|---|\n```\n| c |\n|:-:|"
-        val h = TableLine.HEAD
-        val d = TableLine.DELIM
-        val r = TableLine.ROW
-        assertEquals(listOf(null, h, d, r, null, null, null, null, null, h, d), Md.tableLines(t).toList())
+        val h = Line.TABLE_HEAD
+        val d = Line.TABLE_DELIM
+        val code = listOf(Line.FENCE, Line.CODE, Line.CODE, Line.FENCE)
+        assertEquals(listOf(Line.TEXT, h, d, Line.TABLE_ROW, Line.BLANK) + code + listOf(h, d), Md.lineKinds(t.split('\n')))
         assertEquals(listOf(2 until 3, 6 until 9, 13 until 13), Md.tableCells("| a | `b` |  |"))
         assertEquals(listOf(0, 9), Md.tablePipes("| a \\| b |"))
         assertEquals(listOf(TAlign.LEFT, TAlign.RIGHT, TAlign.CENTER, TAlign.LEFT), Md.tableDelim("|:--|--:|:-:|---|"))

@@ -1,5 +1,8 @@
 package app.quire.notes.ui
 
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.gestures.BringIntoViewSpec
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -24,6 +27,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -31,6 +35,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.autofill.ContentDataType
+import androidx.compose.ui.autofill.FillableData
+import androidx.compose.ui.autofill.createFromText
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -46,6 +53,9 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.contentDataType
+import androidx.compose.ui.semantics.fillableData
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
@@ -99,6 +109,16 @@ fun columnMax(vm: QuireViewModel): Dp {
 fun sidePad(width: Dp, focus: Boolean): Dp =
     ((if (focus) 0.06f else 0.05f) * width.value).coerceIn(20f, if (focus) 64f else 56f).dp
 
+/**
+ * A tap that opens the keyboard asks for the whole field to come into view. The field is longer
+ * than the view, so that moves the text under the finger. The caret keeps its own place in view.
+ */
+private object KeepText : BringIntoViewSpec {
+    override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float =
+        if (size > containerSize) 0f else super.calculateScrollDistance(offset, size, containerSize)
+}
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun SourceEditor(vm: QuireViewModel, screenH: Dp) {
     val c = LocalQ.current
@@ -123,6 +143,9 @@ fun SourceEditor(vm: QuireViewModel, screenH: Dp) {
     val colMax = columnMax(vm)
     val imeBottom = WindowInsets.ime.getBottom(density)
     val basePx = with(density) { set.size.sp.toPx() }
+    // A note is no form. The field sends its whole text to autofill at each focus and at each letter,
+    // and a text of more than 1 MB stops the app there. So autofill gets this empty value.
+    val noFill = remember { FillableData.createFromText("") }
 
     // The text selection menu has "Note actions…", which opens the note menu under the selection.
     // The box and the field keep their places in the root, so the menu can sit at the selection.
@@ -142,6 +165,9 @@ fun SourceEditor(vm: QuireViewModel, screenH: Dp) {
     BoxWithConstraints(Modifier.fillMaxSize().onGloballyPositioned { boxAt = it.positionInRoot() }) {
         val viewH = constraints.maxHeight
         val side = sidePad(maxWidth, focusMode)
+        // The scroll position in whole views. The decorations are drawn again when it changes, so
+        // a scroll inside one view draws nothing again.
+        val step by remember(viewH) { derivedStateOf { scroll.value / viewH.coerceAtLeast(1) } }
 
         // Keep the caret above the keyboard and inside the view, like ensureCaret() in the prototype.
         var lastText by remember { mutableStateOf(value.text) }
@@ -196,72 +222,82 @@ fun SourceEditor(vm: QuireViewModel, screenH: Dp) {
             }
         }
 
-        Column(
-            Modifier
-                .fillMaxSize()
-                .verticalScroll(scroll)
-                .pointerInput(Unit) {
-                    // A tap on the empty column puts the caret at the end, like onColDown() in the prototype.
-                    detectTapGestures { p ->
-                        val inField = p.y >= fieldY && p.y <= fieldY + fieldH
-                        if (!inField) vm.caretToEnd()
-                    }
-                }
-        ) {
-            Box(
+        CompositionLocalProvider(LocalBringIntoViewSpec provides KeepText) {
+            Column(
                 Modifier
-                    .fillMaxWidth()
-                    .padding(start = side, end = side, top = topPad, bottom = bottomPad),
-                contentAlignment = Alignment.TopCenter,
+                    .fillMaxSize()
+                    .verticalScroll(scroll)
+                    .pointerInput(Unit) {
+                        // A tap on the empty column puts the caret at the end, like onColDown() in the prototype.
+                        detectTapGestures { p ->
+                            val inField = p.y >= fieldY && p.y <= fieldY + fieldH
+                            if (!inField) vm.caretToEnd()
+                        }
+                    }
             ) {
-                val key = vm.docKey
-                // The editor selection is a little stronger than the one in fields. The paste
-                // clipboard turns formatted copies into Markdown.
-                val system = LocalClipboard.current
-                val paste = remember(system, vm) { PasteClipboard(system, vm) }
-                CompositionLocalProvider(
-                    LocalTextSelectionColors provides TextSelectionColors(handleColor = c.acc, backgroundColor = c.selEditor),
-                    LocalClipboard provides paste,
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(start = side, end = side, top = topPad, bottom = bottomPad),
+                    contentAlignment = Alignment.TopCenter,
                 ) {
-                    BasicTextField(
-                        value = value,
-                        onValueChange = { vm.onEditorChange(key, it) },
-                        modifier = Modifier
-                            .widthIn(max = colMax)
-                            .fillMaxWidth()
-                            .onGloballyPositioned {
-                                // The field is the only child of the padded box, so it starts at the top padding.
-                                fieldY = with(density) { topPad.toPx() }
-                                fieldH = it.size.height
-                                fieldAt = it.positionInRoot()
-                            }
-                            .appendTextContextMenuComponents {
-                                separator()
-                                item(NoteActionsKey, "Note actions…") {
-                                    close()
-                                    openActions()
+                    val key = vm.docKey
+                    // The editor selection is a little stronger than the one in fields. The paste
+                    // clipboard turns formatted copies into Markdown.
+                    val system = LocalClipboard.current
+                    val paste = remember(system, vm) { PasteClipboard(system, vm) }
+                    CompositionLocalProvider(
+                        LocalTextSelectionColors provides TextSelectionColors(handleColor = c.acc, backgroundColor = c.selEditor),
+                        LocalClipboard provides paste,
+                    ) {
+                        BasicTextField(
+                            value = value,
+                            onValueChange = { vm.onEditorChange(key, it) },
+                            modifier = Modifier
+                                .widthIn(max = colMax)
+                                .fillMaxWidth()
+                                .onGloballyPositioned {
+                                    // The field is the only child of the padded box, so it starts at the top padding.
+                                    fieldY = with(density) { topPad.toPx() }
+                                    fieldH = it.size.height
+                                    fieldAt = it.positionInRoot()
                                 }
-                            }
-                            .focusRequester(fr)
-                            .onFocusChanged { vm.editorFocused = it.isFocused }
-                            .drawBehind { layout?.let { drawDecos(it, rich.decos, basePx) } }
-                            .linkGestures(vm) { layout },
-                        textStyle = style,
-                        cursorBrush = SolidColor(c.acc),
-                        visualTransformation = vt,
-                        onTextLayout = { layout = it },
-                        keyboardOptions = KeyboardOptions(
-                            capitalization = KeyboardCapitalization.None,
-                            autoCorrectEnabled = set.spellcheck,
-                            keyboardType = KeyboardType.Text,
-                        ),
-                        decorationBox = { inner ->
-                            Box {
-                                if (value.text.isEmpty()) BasicText("Start writing…", style = style.copy(color = c.mute))
-                                inner()
-                            }
-                        },
-                    )
+                                .appendTextContextMenuComponents {
+                                    separator()
+                                    item(NoteActionsKey, "Note actions…") {
+                                        close()
+                                        openActions()
+                                    }
+                                }
+                                .semantics {
+                                    contentDataType = ContentDataType.None
+                                    noFill?.let { fillableData = it }
+                                }
+                                .focusRequester(fr)
+                                .onFocusChanged { vm.editorFocused = it.isFocused }
+                                .drawBehind {
+                                    // The view covers a part of two steps. One more step on each side keeps a fast scroll safe.
+                                    val top = (step - 1) * viewH - fieldY
+                                    layout?.let { drawDecos(it, rich.decos, basePx, top, top + 4 * viewH) }
+                                }
+                                .linkGestures(vm) { layout },
+                            textStyle = style,
+                            cursorBrush = SolidColor(c.acc),
+                            visualTransformation = vt,
+                            onTextLayout = { layout = it },
+                            keyboardOptions = KeyboardOptions(
+                                capitalization = KeyboardCapitalization.None,
+                                autoCorrectEnabled = set.spellcheck,
+                                keyboardType = KeyboardType.Text,
+                            ),
+                            decorationBox = { inner ->
+                                Box {
+                                    if (value.text.isEmpty()) BasicText("Start writing…", style = style.copy(color = c.mute))
+                                    inner()
+                                }
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -308,11 +344,7 @@ private fun Modifier.linkGestures(vm: QuireViewModel, layout: () -> TextLayoutRe
                 val line = l.getLineForVerticalPosition(p.y)
                 if (p.x > l.getLineRight(line) + 4) return null
                 val off = l.getOffsetForPosition(p)
-                val text = l.layoutInput.text.text
-                val ls = if (off == 0) 0 else text.lastIndexOf('\n', off - 1) + 1
-                val le = text.indexOf('\n', off).let { if (it < 0) text.length else it }
-                val r = Md.linkAt(text.substring(ls, le), off - ls) ?: return null
-                return IntRange(r.first.first + ls, r.first.last + ls) to r.second
+                return Md.linkAt(l.layoutInput.text.text, off)
             }
             if (finished == null) {
                 // Long press.

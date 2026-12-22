@@ -4,9 +4,11 @@ import app.quire.notes.data.LocalFs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import java.io.FileNotFoundException
 import java.nio.file.Files
 
 /** The image tests of desktop/src/md.rs, and the trash names of files with an extension. */
@@ -89,6 +91,18 @@ class MdImageTest {
     }
 
     @Test
+    fun onlyAFileWithASizeIsAnImage() {
+        val dir = Files.createTempDirectory("quire-outside").toFile()
+        val image = File(dir, "bær.png").apply { writeBytes(byteArrayOf(1, 2)) }
+        val empty = File(dir, "empty.png").apply { writeBytes(ByteArray(0)) }
+        assertTrue(byteArrayOf(1, 2).contentEquals(Images.read(image.path)))
+        for (path in listOf("/dev/null", empty.path, File(dir, "gone.png").path, dir.path)) {
+            assertThrows(path, FileNotFoundException::class.java) { Images.read(path) }
+        }
+        dir.deleteRecursively()
+    }
+
+    @Test
     fun trashNamesKeepTheExtension() {
         assertEquals("Drafts - Plan.md", Md.trashFileName("Drafts/Plan.md") { false })
         assertEquals("attachments - cat 2.png", Md.trashFileName("attachments/cat.png") { it == "attachments - cat.png" })
@@ -109,5 +123,6 @@ class MdImageTest {
         // The image listing skips the trash, and has the size of each image.
         File(root, "attachments/dog.webp").writeBytes(ByteArray(7))
         assertEquals(mapOf("attachments/dog.webp" to 7L), fs.load().images.mapValues { it.value.size })
+        root.deleteRecursively()
     }
 }

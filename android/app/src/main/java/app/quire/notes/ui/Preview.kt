@@ -78,6 +78,7 @@ import app.quire.notes.core.Md
 import app.quire.notes.core.TAlign
 import app.quire.notes.state.QuireViewModel
 import kotlin.math.max
+import kotlin.math.min
 
 /** Text with decorations drawn behind it. */
 @Composable
@@ -119,7 +120,7 @@ fun PreviewPane(vm: QuireViewModel, screenH: Dp) {
                 } catch (e: ActivityNotFoundException) {
                     vm.flash("No app can open $url.")
                 } catch (e: Exception) {
-                    vm.flash("Quire can't open $url.")
+                    vm.flash("Quire cannot open $url.")
                 }
             }
         }
@@ -275,12 +276,12 @@ private fun BlockView(
                 val widths = HashMap<Int, Dp>()
                 for (item in b.items) {
                     val w = if (item.numbered) with(d) { m.measure(item.mk, numberStyle(root, mono)).size.width.toDp() } else 0.dp
-                    widths[item.ind / 2] = maxOf(widths[item.ind / 2] ?: em(1f), w)
+                    widths[item.level] = maxOf(widths[item.level] ?: em(1f), w)
                 }
                 widths
             }
             Column(verticalArrangement = Arrangement.spacedBy(em(0.25f))) {
-                b.items.forEach { item -> ListRow(item, columns.getValue(item.ind / 2), root, mono, c, vm, em) { s -> remember(s, c, names) { rich(s) } } }
+                b.items.forEach { item -> ListRow(item, columns.getValue(item.level), root, mono, c, vm, em) { s -> remember(s, c, names) { rich(s) } } }
             }
         }
         is BTable -> TableView(b, root, c, em, remember(b, c, names) { (listOf(b.head) + b.rows).map { r -> r.map { rich(it) } } })
@@ -288,22 +289,26 @@ private fun BlockView(
 }
 
 /**
- * A browser's automatic table layout: each column at its widest content when all of it fits,
- * between its narrowest and widest when only the narrowest fits, and at its narrowest otherwise.
+ * The widths of a table's columns: the widest content of each one when all of it fits. Otherwise
+ * the widest columns give up room first, so a short value, such as a date, stays on one line. A
+ * column is never narrower than its longest word. The desktop app has the same rule.
  */
-private fun autoLayout(natural: IntArray, fit: IntArray, avail: Int): IntArray {
-    val widest = natural.sum()
-    val narrowest = fit.sum()
-    if (widest <= avail) return natural
-    if (narrowest >= avail || widest <= narrowest) return fit
-    val k = (avail - narrowest).toFloat() / (widest - narrowest)
-    return IntArray(natural.size) { fit[it] + (max(0, natural[it] - fit[it]) * k).toInt() }
+internal fun columnWidths(natural: IntArray, fit: IntArray, avail: Int): IntArray {
+    fun at(cap: Int) = IntArray(natural.size) { max(fit[it], min(natural[it], cap)) }
+    var low = 0
+    var high = natural.maxOrNull() ?: 0
+    if (at(high).sum() <= avail) return at(high)
+    while (high - low > 1) {
+        val cap = (low + high) / 2
+        if (at(cap).sum() <= avail) low = cap else high = cap
+    }
+    return at(low)
 }
 
 /**
- * A table: a rule under the header and between the rows, and no lines between the columns. The
- * columns share the text width as a browser shares it, and a table that is too wide scrolls
- * sideways, with a fade at an edge that hides columns. Follows table() in desktop/src/ui/preview.rs.
+ * A table: a rule under the header and between the rows, and no lines between the columns. A table
+ * whose words are wider than the text scrolls sideways, with a fade at an edge that hides columns.
+ * Follows table() in desktop/src/ui/preview.rs.
  * [cells] holds the header row first, then the body rows.
  */
 @Composable
@@ -354,7 +359,7 @@ private fun TableView(b: BTable, root: TextStyle, c: QColors, em: (Float) -> Dp,
                     natural[j] = max(natural[j], ms[k].maxIntrinsicWidth(Constraints.Infinity))
                     fit[j] = max(fit[j], ms[k].minIntrinsicWidth(Constraints.Infinity))
                 }
-                val widths = autoLayout(natural, fit, avail)
+                val widths = columnWidths(natural, fit, avail)
                 val total = widths.sum()
                 val placed = (0 until cellCount).map { k -> ms[k].measure(Constraints.fixedWidth(widths[k % n])) }
                 val rowH = IntArray(cells.size) { r -> (0 until n).maxOf { placed[r * n + it].height } }
@@ -397,7 +402,7 @@ private fun ListRow(
     rich: @Composable (String) -> Rich,
 ) {
     val density = LocalDensity.current
-    Row(Modifier.padding(start = em((item.ind / 2) * 1.5f))) {
+    Row(Modifier.padding(start = em(item.level * 1.5f))) {
         when {
             item.task -> {
                 val tenth = with(density) { em(0.1f).roundToPx() }

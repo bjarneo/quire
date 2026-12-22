@@ -73,7 +73,7 @@ data class Session(
     val active: String? = null,
     val recent: List<String> = emptyList(),
     val expanded: Set<String> = emptySet(),
-    /** Pinned notes, in the order they were pinned. They stay on this phone and do not sync. */
+    /** Pinned notes, in the order they were pinned. */
     val pinned: List<String> = emptyList(),
     /** The Pinned group of the tree is open. */
     val pinsOpen: Boolean = true,
@@ -114,9 +114,10 @@ class Store(ctx: Context) {
         sy?.optJSONObject("cfg")?.let { c ->
             for (pid in c.keys()) {
                 val m = HashMap<String, String>()
-                val po = c.getJSONObject(pid)
+                // A broken value drops out. An error here would stop every start of the app.
+                val po = c.optJSONObject(pid) ?: continue
                 // The remote folder used to be one value for every notes folder. Each folder has its own now.
-                for (k in po.keys()) if (k != "prefix") m[k] = po.getString(k)
+                for (k in po.keys()) if (k != "prefix") m[k] = po.optString(k)
                 cfg[pid] = m
             }
         }
@@ -143,7 +144,7 @@ class Store(ctx: Context) {
                 encrypt = sy?.optBoolean("encrypt", false) ?: false,
                 connected = sy?.optBoolean("connected", false) ?: false,
                 lastSync = sy?.optLong("lastSync", 0L)?.takeIf { it > 0 },
-                folders = sy?.optJSONObject("folders")?.let { f -> f.keys().asSequence().associateWith { f.getString(it) } } ?: emptyMap(),
+                folders = sy?.optJSONObject("folders")?.let { f -> f.keys().asSequence().associateWith { f.optString(it) } } ?: emptyMap(),
             ),
         )
     }
@@ -172,21 +173,24 @@ class Store(ctx: Context) {
         sp.edit().putString("settings", o.toString()).apply()
     }
 
-    fun loadVaults(): List<VaultRef> = try {
-        val a = JSONArray(sp.getString("vaults", "[]"))
-        (0 until a.length()).map {
-            val o = a.getJSONObject(it)
+    fun loadVaults(): List<VaultRef> {
+        val a = try {
+            JSONArray(sp.getString("vaults", "[]"))
+        } catch (e: Exception) {
+            return emptyList()
+        }
+        // A broken entry drops out, and the other folders stay in the list.
+        return (0 until a.length()).mapNotNull {
+            val o = a.optJSONObject(it) ?: return@mapNotNull null
             VaultRef(
-                id = o.getString("id"),
-                name = o.getString("name"),
+                id = o.optString("id").ifEmpty { return@mapNotNull null },
+                name = o.optString("name"),
                 kind = if (o.optString("kind") == "saf") VaultKind.SAF else VaultKind.LOCAL,
-                location = o.getString("location"),
+                location = o.optString("location").ifEmpty { return@mapNotNull null },
                 path = o.optString("path"),
                 count = o.optInt("count"),
             )
         }
-    } catch (e: Exception) {
-        emptyList()
     }
 
     fun saveVaults(list: List<VaultRef>) {

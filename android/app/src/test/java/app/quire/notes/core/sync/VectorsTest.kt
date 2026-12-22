@@ -152,6 +152,16 @@ class VectorsTest {
         assertEquals("attachments/cat (conflict laptop).png", SyncEngine.conflictPath("attachments/cat.png", "laptop", emptySet()))
         assertEquals("cat (conflict laptop 2).png", SyncEngine.conflictPath("cat.png", "laptop", setOf("cat (conflict laptop).png")))
         assertEquals("A/Ideas (conflict a-b 2).md", SyncEngine.conflictPath("A/Ideas.md", " a/b ", setOf("A/Ideas (conflict a-b).md")))
+        // A disk takes 255 bytes for a name, and the longest note name gets a conflict copy too.
+        for ((long, device) in listOf("å".repeat(126) to "laptop", "🙂".repeat(63) to "å".repeat(200), "a".repeat(252) to "x".repeat(64))) {
+            val taken = HashSet<String>()
+            repeat(12) {
+                val c = SyncEngine.conflictPath("Mål/$long.md", device, taken)
+                val name = c.removePrefix("Mål/")
+                assertTrue("${name.toByteArray().size} bytes: $name", name.toByteArray().size in 201..255 && name.endsWith(").md"))
+                assertTrue("each copy has its own name", taken.add(c))
+            }
+        }
         assertEquals("just now", SyncEngine.ago(1000, 30_000))
         assertEquals("2m ago", SyncEngine.ago(0, 120_000))
         assertEquals("3h ago", SyncEngine.ago(0, 3 * 3_600_000L))

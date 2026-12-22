@@ -3,7 +3,7 @@ package app.quire.notes.core
 /**
  * Pinned notes. A pinned note shows in the Pinned group at the top of the tree, not in its
  * folder. The file does not move. The pins are kept for each notes folder with the session,
- * in the order they were pinned, and they do not sync. Follows desktop/src/pins.rs.
+ * in the order they were pinned, and they sync with the folder. Follows desktop/src/pins.rs.
  */
 object Pins {
     /** The pins of notes that exist. Pins of files that are gone drop out. */

@@ -10,16 +10,20 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -36,6 +40,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -168,8 +173,9 @@ private class DragState {
     }
 }
 
+/** The content of the drawer. [tree] and [hits] are the places of the file tree and the search results. */
 @Composable
-fun Sidebar(vm: QuireViewModel) {
+fun Sidebar(vm: QuireViewModel, tree: LazyListState, hits: LazyListState) {
     val c = LocalQ.current
     val v = vm.vault ?: return
     val drag = remember { DragState() }
@@ -188,7 +194,8 @@ fun Sidebar(vm: QuireViewModel) {
                 }
             }
     ) {
-    Column(Modifier.fillMaxSize()) {
+    val keyboard = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    Column(Modifier.fillMaxSize().imePadding()) {
         // The vault name opens the small vault menu. It is also the drop target for the root.
         Box(Modifier.padding(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 6.dp)) {
             Row(
@@ -226,20 +233,23 @@ fun Sidebar(vm: QuireViewModel) {
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when (vm.leftPanel) {
-                Panel.Files -> FilesPanel(vm, drag)
-                Panel.Search -> SearchPanel(vm)
+                Panel.Files -> FilesPanel(vm, drag, tree)
+                Panel.Search -> SearchPanel(vm, hits)
                 Panel.Tags -> TagsPanel(vm)
             }
         }
-        Column(Modifier.padding(start = 8.dp, end = 8.dp, top = 6.dp, bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-            SideAction("Quick switcher") { vm.openPalette("files") }
-            SideAction("All commands") { vm.openPalette("commands") }
-            SideAction("New note") {
-                vm.drawerOpen = false
-                vm.newNote()
+        // The keyboard takes the place of the actions, and the list ends above it.
+        if (!keyboard) {
+            Column(Modifier.padding(start = 8.dp, end = 8.dp, top = 6.dp, bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                SideAction("Quick switcher") { vm.openPalette("files") }
+                SideAction("All commands") { vm.openPalette("commands") }
+                SideAction("New note") {
+                    vm.drawerOpen = false
+                    vm.newNote()
+                }
+                SideAction("New folder") { vm.startNewFolder("") }
+                SideAction("Settings") { vm.openSettings() }
             }
-            SideAction("New folder") { vm.startNewFolder("") }
-            SideAction("Settings") { vm.openSettings() }
         }
     }
         // The note under the finger follows it while it moves.
@@ -309,7 +319,7 @@ internal fun MenuItem(label: String, modifier: Modifier = Modifier, color: Color
 }
 
 @Composable
-private fun FilesPanel(vm: QuireViewModel, drag: DragState) {
+private fun FilesPanel(vm: QuireViewModel, drag: DragState, list: LazyListState) {
     val c = LocalQ.current
     val inputIn = vm.newFolderParent
     val pinned = remember(vm.pinned, vm.files.keys) { Pins.sorted(vm.pinned, vm.files.keys) }
@@ -322,7 +332,14 @@ private fun FilesPanel(vm: QuireViewModel, drag: DragState) {
         Txt("No notes yet.", 13.sp, c.mute, Modifier.padding(horizontal = 18.dp, vertical = 6.dp))
         return
     }
-    LazyColumn(Modifier.fillMaxSize()) {
+    // The list keeps its first visible row in place, so the field of a new folder above that row is out of view.
+    LaunchedEffect(inputIn) {
+        val i = rows.indexOfFirst { it.kind == ROW_INPUT }
+        if (i < 0) return@LaunchedEffect
+        withFrameNanos { }
+        if (list.layoutInfo.visibleItemsInfo.none { it.index == i }) list.scrollToItem((i - 1).coerceAtLeast(0))
+    }
+    LazyColumn(Modifier.fillMaxSize(), state = list) {
         items(rows, key = { r -> listOf("f:", "d:", "n:", "g:", "p:")[r.kind] + r.path }) { r ->
             when (r.kind) {
                 ROW_INPUT -> NewFolderRow(vm, r.depth, drag)
@@ -568,7 +585,7 @@ internal fun RowMenu(onDismiss: () -> Unit, at: IntOffset? = null, content: @Com
 }
 
 @Composable
-private fun SearchPanel(vm: QuireViewModel) {
+private fun SearchPanel(vm: QuireViewModel, list: LazyListState) {
     val c = LocalQ.current
     val fr = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
@@ -590,7 +607,7 @@ private fun SearchPanel(vm: QuireViewModel) {
         results.isEmpty() -> "No matches"
         else -> "$total ${if (total == 1) "match" else "matches"} in ${results.size} ${if (results.size == 1) "note" else "notes"}"
     }
-    LazyColumn(Modifier.fillMaxSize()) {
+    LazyColumn(Modifier.fillMaxSize(), state = list) {
         item {
             Column(Modifier.padding(horizontal = 8.dp)) {
                 Row(
@@ -637,7 +654,7 @@ private fun SearchPanel(vm: QuireViewModel) {
                         .padding(horizontal = 8.dp)
                         .fillMaxWidth()
                         .tap(RoundedCornerShape(6.dp)) {
-                            if (first != null) vm.openFile(r.path, app.quire.notes.state.OpenSel(first.pos, first.pos + q.length, first.li, forceSource = true, hit = true))
+                            if (first != null) vm.openFile(r.path, app.quire.notes.state.OpenSel(first.pos, first.pos + first.len, first.li, forceSource = true, hit = true))
                             else vm.openFile(r.path)
                         }
                         .padding(horizontal = 10.dp, vertical = 6.dp),
@@ -649,7 +666,7 @@ private fun SearchPanel(vm: QuireViewModel) {
                     if (r.hits.isNotEmpty()) Mono(r.hits.size.toString(), 11.sp, c.mute)
                 }
                 r.hits.take(4).forEach { ht ->
-                    val (pre, match, post) = Md.excerpt(ht.ln, ht.i, ht.i + q.length)
+                    val (pre, match, post) = Md.excerpt(ht.ln, ht.i, ht.i + ht.len)
                     val text = buildAnnotatedString {
                         append(pre)
                         withStyle(SpanStyle(background = c.soft, color = c.ink)) { append(match) }
@@ -660,7 +677,7 @@ private fun SearchPanel(vm: QuireViewModel) {
                             .padding(horizontal = 8.dp, vertical = 1.dp)
                             .fillMaxWidth()
                             .tap(RoundedCornerShape(6.dp)) {
-                                vm.openFile(r.path, app.quire.notes.state.OpenSel(ht.pos, ht.pos + q.length, ht.li, forceSource = true, hit = true))
+                                vm.openFile(r.path, app.quire.notes.state.OpenSel(ht.pos, ht.pos + ht.len, ht.li, forceSource = true, hit = true))
                             }
                             .padding(horizontal = 10.dp, vertical = 5.dp)
                     ) {

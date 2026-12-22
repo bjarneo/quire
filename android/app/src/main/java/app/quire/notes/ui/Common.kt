@@ -158,11 +158,11 @@ fun IconBtn(d: String, viewport: Float = 16f, iconSize: Dp = 16.dp, stroke: Floa
 
 /**
  * A surface that floats over the screen: its shadow, the raised fill and a hairline. A popup
- * window has room for a shadow of 8 dp and cuts a larger one off, so a higher [lift] is only for
- * a surface in the main window.
+ * window cuts the shadow off 16 dp from the surface, and the shadow is longest near the bottom of
+ * the screen. So a higher [lift] than 5 dp is only for a surface in the main window.
  */
 @Composable
-fun Modifier.floating(shape: Shape, lift: Dp = 8.dp): Modifier {
+fun Modifier.floating(shape: Shape, lift: Dp = 5.dp): Modifier {
     val c = LocalQ.current
     return shadow(lift, shape, ambientColor = c.shade, spotColor = c.shade)
         .background(c.raised, shape)
@@ -295,10 +295,19 @@ private val CODE_PAD = 12.dp
 
 class Rich(val text: androidx.compose.ui.text.AnnotatedString, val decos: List<Deco>)
 
-fun DrawScope.drawDecos(l: TextLayoutResult, decos: List<Deco>, basePx: Float) {
+/** The decorations that touch the characters from [start] to [end]. An empty code line at [end] counts too. */
+internal fun decosIn(decos: List<Deco>, start: Int, end: Int): List<Deco> = decos.filter { it.end >= start && it.start <= end }
+
+/**
+ * Draws the decorations of the lines between the heights [from] and [to]. Each decoration measures
+ * its line, and a long note has thousands, so the editor leaves out the ones far from the view.
+ */
+fun DrawScope.drawDecos(l: TextLayoutResult, decos: List<Deco>, basePx: Float, from: Float = 0f, to: Float = l.size.height.toFloat()) {
     val len = l.layoutInput.text.length
     val one = 1.dp.toPx()
-    for (d in decos) {
+    val start = l.getLineStart(l.getLineForVerticalPosition(from))
+    val end = l.getLineEnd(l.getLineForVerticalPosition(to))
+    for (d in decosIn(decos, start, end)) {
         if (d.start > len || d.end > len || d.end < d.start) continue
         when (d.kind) {
             DecoKind.LineBg -> {

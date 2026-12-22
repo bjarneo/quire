@@ -64,9 +64,13 @@ class Html2MdTest {
     @Test
     fun codeBlocksAndAddresses() {
         val t = "a\n```\ncode\n```\nb"
-        assertFalse(Html2Md.inCodeBlock(t, 1))
-        assertTrue(Html2Md.inCodeBlock(t, t.indexOf("code")))
-        assertFalse(Html2Md.inCodeBlock(t, t.length))
+        assertFalse(Md.inCode(t, 1))
+        assertTrue(Md.inCode(t, t.indexOf("code")))
+        assertFalse(Md.inCode(t, t.length))
+        // A line of three marks inside a block of four is code.
+        val four = "````\n```\nx\n````\ny"
+        assertTrue(Md.inCode(four, four.indexOf('x')))
+        assertFalse(Md.inCode(four, four.indexOf('y')))
         assertTrue(Html2Md.isWebAddress("https://example.com/a?b=c"))
         assertFalse(Html2Md.isWebAddress("https://example.com and more"))
         assertFalse(Html2Md.isWebAddress("example.com"))

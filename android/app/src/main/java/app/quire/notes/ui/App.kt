@@ -29,6 +29,9 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.paneTitle
+import androidx.compose.ui.semantics.semantics
 import app.quire.notes.core.Themes
 import app.quire.notes.state.QuireViewModel
 import app.quire.notes.state.Screen
@@ -61,13 +64,22 @@ fun QuireApp(vm: QuireViewModel) {
                         Screen.Welcome -> WelcomeScreen(vm)
                         Screen.Vault -> VaultScreen(vm)
                     }
-                    if (vm.screen == Screen.Vault && vm.settingsOpen) SettingsScreen(vm)
-                    if (vm.screen == Screen.Vault && vm.palette != null) PaletteScreen(vm)
+                    if (vm.screen == Screen.Vault && vm.settingsOpen) Layer("Settings") { SettingsScreen(vm) }
+                    val pal = vm.palette
+                    if (vm.screen == Screen.Vault && pal != null) {
+                        Layer(if (pal.mode == "commands") "Commands" else "Quick switcher") { PaletteScreen(vm) }
+                    }
                     vm.notice?.let { Toast(it) }
                 }
             }
         }
     }
+}
+
+/** A layer over the whole screen. The touches and TalkBack stay in it, and do not reach the screen under it. */
+@Composable
+private fun Layer(title: String, content: @Composable () -> Unit) {
+    Box(Modifier.fillMaxSize().semantics { paneTitle = title }.pointerInput(Unit) {}) { content() }
 }
 
 /** Transparent system bars with icons that match the Quire theme, not the system theme. */

@@ -113,19 +113,22 @@ fun SettingsScreen(vm: QuireViewModel) {
             }
         }
         Hairline(Modifier.fillMaxWidth())
-        Column(
-            Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(start = 20.dp, end = 20.dp, bottom = 28.dp)
-        ) {
-            Txt(sec.second, 17.sp, c.ink, Modifier.padding(top = 20.dp, bottom = 18.dp), weight = FontWeight.W600)
-            when (sec.first) {
-                "appearance" -> Appearance(vm)
-                "editor" -> EditorSection(vm)
-                "files" -> FilesSection(vm)
-                else -> SyncSection(vm)
+        // Each section starts at its top, not where the last one was scrolled to.
+        key(sec.first) {
+            Column(
+                Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(start = 20.dp, end = 20.dp, bottom = 28.dp)
+            ) {
+                Txt(sec.second, 17.sp, c.ink, Modifier.padding(top = 20.dp, bottom = 18.dp), weight = FontWeight.W600)
+                when (sec.first) {
+                    "appearance" -> Appearance(vm)
+                    "editor" -> EditorSection(vm)
+                    "files" -> FilesSection(vm)
+                    else -> SyncSection(vm)
+                }
             }
         }
     }
@@ -364,7 +367,7 @@ private fun EditorSection(vm: QuireViewModel) {
         Segmented(opts(s.width, "readable" to "Readable", "full" to "Full width") { v -> vm.updateSettings { it.copy(width = v) } })
     }
     val toggles: List<Triple<String, String, Pair<(Settings) -> Boolean, (Settings, Boolean) -> Settings>>> = listOf(
-        Triple("Spell check", "Underline misspelled words while you type.", Pair({ x: Settings -> x.spellcheck }, { x: Settings, v: Boolean -> x.copy(spellcheck = v) })),
+        Triple("Autocorrect", "The keyboard corrects words while you type.", Pair({ x: Settings -> x.spellcheck }, { x: Settings, v: Boolean -> x.copy(spellcheck = v) })),
         Triple("Continue lists", "Pressing Enter in a list starts the next item.", Pair({ x: Settings -> x.continueLists }, { x: Settings, v: Boolean -> x.copy(continueLists = v) })),
         Triple("Dim other paragraphs in focus mode", "Only the paragraph you are writing stays at full strength.", Pair({ x: Settings -> x.dimFocus }, { x: Settings, v: Boolean -> x.copy(dimFocus = v) })),
         Triple("Typewriter scrolling in focus mode", "Keeps the line you are typing near the middle of the window.", Pair({ x: Settings -> x.typewriter }, { x: Settings, v: Boolean -> x.copy(typewriter = v) })),
@@ -389,12 +392,11 @@ private fun FilesSection(vm: QuireViewModel) {
                 Box(
                     Modifier
                         .height(32.dp)
-                        .border(1.dp, c.line, RoundedCornerShape(7.dp))
-                        .background(if (on) c.bg else Color.Transparent, RoundedCornerShape(7.dp))
+                        .border(1.dp, if (on) c.acc else c.line, RoundedCornerShape(7.dp))
                         .tap(RoundedCornerShape(7.dp)) { vm.updateSettings { it.copy(newFolder = v) } }
                         .padding(horizontal = 12.dp),
                     contentAlignment = Alignment.Center,
-                ) { Mono(label, 12.sp, if (on) c.ink else c.mute) }
+                ) { Mono(label, 12.sp, if (on) c.acc else c.ink2, maxLines = 1) }
             }
         }
     }

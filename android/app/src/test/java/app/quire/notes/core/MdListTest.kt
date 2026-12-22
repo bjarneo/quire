@@ -28,7 +28,7 @@ class MdListTest {
         assertEquals("1. a\n\nText\n\n1. b", renumbered("1. a\n\nText\n\n1. b", 4))
         assertEquals("1. a\n# H\n1. b", renumbered("1. a\n# H\n1. b", 2))
         assertEquals("1. a\n- x\n1. b", renumbered("1. a\n- x\n1. b", 2))
-        assertEquals("Intro\n3. a\n4. b", renumbered("Intro\n3. a\n3. b", 2))
+        assertEquals("Intro\n\n3. a\n4. b", renumbered("Intro\n\n3. a\n3. b", 3))
         // A line that is no numbered item changes nothing.
         assertTrue(Md.renumber("- a\n- b", 0).isEmpty())
         assertTrue(Md.renumber("text", 5).isEmpty())
@@ -51,6 +51,7 @@ class MdListTest {
         fun markers(t: String) = (Md.parseBlocks(t).single() as BList).items.map { it.mk }
         assertEquals(listOf("1.", "2.", "3.", "4.", "5.", "6."), markers("1. a\n2. b\n3. c\n2. d\n2. e\n3. f"))
         assertEquals(listOf("3)", "4)"), markers("3) a\n1) b"))
+        assertEquals(listOf("3.", "1)"), markers("3. a\n1) b"))
         assertEquals(listOf("1.", "1.", "2.", "2.", "1."), markers("1. a\n  1. x\n  1. y\n1. b\n  1. z"))
         assertEquals(listOf("1.", "-", "1."), markers("1. a\n- b\n1. c"))
     }
