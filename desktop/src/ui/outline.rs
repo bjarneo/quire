@@ -56,9 +56,10 @@ pub fn outline(v: V) -> El {
         c = c.child(label("No headings in this note.", sans(12.5, 400.0), p.mute).py(2.0).px(TEXT_AT));
     }
     c = c.child(text("linked from").font(mono(11.0, 400.0)).color(p.mute).pt(26.0).px(TEXT_AT).pb(8.0));
-    let mut back = s.active.as_ref().map(|a| md::backlinks(s.files(), a)).unwrap_or_default();
+    let linked = s.vault.as_ref().zip(s.active.as_ref()).map(|(v, a)| v.files.backlinks(a)).unwrap_or_default();
+    let mut back: Vec<&(String, usize)> = linked.iter().collect();
     if let Some(vault) = &s.vault {
-        back.sort_by_key(|(p, _)| (vault.born.get(p).copied().unwrap_or(u128::MAX), p.clone()));
+        back.sort_by_key(|(p, _)| (vault.born.get(p).copied().unwrap_or(u128::MAX), p));
     }
     let name_style = sans(13.0, 400.0);
     let small = mono(10.5, 400.0);
@@ -85,7 +86,7 @@ pub fn outline(v: V) -> El {
         c = c.child(text("No notes link here yet.").font(sans(12.5, 400.0).lh(12.5 * 1.45)).color(p.mute).py(2.0).px(TEXT_AT));
     }
     let list = scroll_area(v, "outline-scroll", col().scroll(ScrollSpec { stick_bottom: false }).scroll_edge_fade(20.0).child(c));
-    col().key("outline").w(236.0).h_full().min_h(0.0).border_sides([0.0, 0.0, 0.0, 1.0], p.line).border_layout().child(list)
+    col().key("outline").preserve_focus_on_press(true).w(236.0).h_full().min_h(0.0).border_sides([0.0, 0.0, 0.0, 1.0], p.line).border_layout().child(list)
 }
 
 pub fn status(v: V) -> El {
@@ -113,12 +114,12 @@ pub fn status(v: V) -> El {
     };
     let wc = md::words(doc);
     let word_label = if !sel.is_empty() {
-        format!("{} of {} words", group(md::words(sel)), group(wc))
+        format!("{} of {} {}", group(md::words(sel)), group(wc), if wc == 1 { "word" } else { "words" })
     } else {
         format!("{} {}", group(wc), if wc == 1 { "word" } else { "words" })
     };
     let read = format!("{} min read", ((wc as f32 / 230.0).round() as usize).max(1));
-    let mut r = row().key("status").h(29.0).w_full().gap(18.0).px(16.0).center_y().border_sides([1.0, 0.0, 0.0, 0.0], p.line).border_layout().clip_rounded(0.0).child(label(pos_label, style, p.mute));
+    let mut r = row().key("status").preserve_focus_on_press(true).h(29.0).w_full().gap(18.0).px(16.0).center_y().border_sides([1.0, 0.0, 0.0, 0.0], p.line).border_layout().clip_rounded(0.0).child(label(pos_label, style, p.mute));
     if !preview {
         if let Some(t) = link_at_caret(doc, pos) {
             let verb = if s.names.resolve(&t).is_some() { " to open “" } else { " to create “" };

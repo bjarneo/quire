@@ -52,10 +52,13 @@ pub fn commands(s: &App, dark: bool) -> Vec<Cmd> {
                 s.toggle_pin(&a);
             }
         }));
-        v.push(cmd("Delete note", &[], |s, _| s.delete_note()));
-        v.push(cmd("Close tab", &[], |s, _| {
+        v.push(cmd("Delete note", &[], |s, tx| {
+            s.delete_note();
+            s.start_at_top(tx);
+        }));
+        v.push(cmd("Close tab", &[], |s, tx| {
             if let Some(a) = s.active.clone() {
-                s.close_tab(&a);
+                s.press_close_tab(&a, tx);
             }
         }));
     }
@@ -126,11 +129,12 @@ pub fn pal_data(s: &App, dark: bool) -> Option<PalData> {
     let q = q.trim();
     let mut items = Vec::new();
     if mode == PalMode::Files {
+        let q = md::strip_md(q);
         let files = s.files();
         let list: Vec<(String, Vec<usize>)> = if q.is_empty() {
             let rec: Vec<&String> = s.recent.iter().filter(|x| files.contains_key(*x)).collect();
             let mut rest: Vec<&String> = files.keys().filter(|x| !rec.contains(x)).collect();
-            rest.sort();
+            rest.sort_by_cached_key(|x| crate::order::key(x));
             rec.into_iter().chain(rest).map(|x| (x.clone(), vec![])).collect()
         } else {
             let mut scored: Vec<(f32, String, Vec<usize>)> = files
@@ -148,7 +152,9 @@ pub fn pal_data(s: &App, dark: bool) -> Option<PalData> {
         for (x, idx) in list.into_iter().take(50) {
             items.push(Item { segs: segs(md::base(&x), &idx), sub: md::dir(&x).to_string(), action: Action::Open(x) });
         }
-        if !q.is_empty() && !files.keys().any(|x| md::base(x).to_lowercase() == q.to_lowercase()) {
+        // A typed path names one note. A name alone can be in any folder.
+        let exists = s.names.resolve(q).is_some();
+        if !q.is_empty() && !exists {
             items.push(Item { segs: vec![(format!("Create note “{q}”"), false)], sub: "new".into(), action: Action::Create(q.to_string()) });
         }
     } else {
@@ -181,5 +187,39 @@ pub fn run(s: &mut App, action: Action, tx: &mut Tx) {
             s.palette = None;
             f(s, tx);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The switcher makes a note from a typed path, such as "Drafts/Idea".
+    #[test]
+    fn the_switcher_offers_no_second_copy_of_a_note() {
+        let (_env, home) = crate::mcp_tests::home("switcher");
+        let notes = home.0.join("notes");
+        std::fs::create_dir_all(notes.join("Møter")).unwrap();
+        std::fs::write(notes.join("Møter/Plan å.md"), "").unwrap();
+        crate::mcp_tests::app().update(|s, tx| {
+            s.open_vault(notes.clone(), tx);
+            let mut list = |q: &str| {
+                s.palette = Some(crate::app::Palette { mode: PalMode::Files, q: rune::TextEdit::new(q), idx: 0 });
+                let items = pal_data(s, false).unwrap().items;
+                items.into_iter().map(|i| match i.action {
+                    Action::Open(p) => format!("open {p}"),
+                    Action::Create(n) => format!("create {n}"),
+                    Action::Cmd(_) => "run".into(),
+                })
+                .collect::<Vec<_>>()
+            };
+            for q in ["plan å", "PLAN Å.md", "Møter/Plan å", "møter/plan å", "møter/plan å.md"] {
+                assert_eq!(list(q), ["open Møter/Plan å.md"], "{q}");
+            }
+            assert_eq!(list("Plan"), ["open Møter/Plan å.md", "create Plan"]);
+            assert_eq!(list("Work/Plan å"), ["create Work/Plan å"]);
+            assert_eq!(list("/Plan å"), ["open Møter/Plan å.md", "create /Plan å"]);
+            assert_eq!(list("Idea.md"), ["create Idea"]);
+        });
     }
 }

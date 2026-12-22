@@ -21,10 +21,7 @@ impl App {
     pub fn pinned_notes(&self) -> Vec<String> {
         let files = self.files();
         let mut v: Vec<String> = self.pinned.iter().filter(|p| files.contains_key(*p)).cloned().collect();
-        v.sort_by(|a, b| {
-            let (x, y) = (md::base(a), md::base(b));
-            x.to_lowercase().cmp(&y.to_lowercase()).then_with(|| a.cmp(b))
-        });
+        v.sort_by_cached_key(|p| (crate::order::key(md::base(p)), p.clone()));
         v
     }
 

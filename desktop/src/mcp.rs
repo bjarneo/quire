@@ -6,18 +6,22 @@
 //! the app apply at once.
 
 use std::io::{BufRead, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
 use crate::md;
 use crate::store::{self, MCP_TOOLS, Mcp};
 
-const PROTOCOL: &str = "2025-06-18";
+/// The versions of the protocol that the server speaks. A client that asks for another one gets
+/// the last one here, and decides.
+const VERSIONS: [&str; 4] = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
+
+type Files = std::collections::BTreeMap<String, String>;
 
 pub struct Ctx {
     pub root: PathBuf,
@@ -38,9 +42,13 @@ fn tool_schema(id: &str) -> Value {
     }
 }
 
+/// Whether folder `d` is the hidden folder `h` or inside it. An empty `h` is the root's own notes.
+pub fn hides(h: &str, d: &str) -> bool {
+    if h.is_empty() { d.is_empty() } else { d == h || d.starts_with(&format!("{h}/")) }
+}
+
 fn visible(mcp: &Mcp, rel: &str) -> bool {
-    let d = md::dir(rel);
-    !mcp.hidden.iter().any(|h| if h.is_empty() { d.is_empty() } else { d == h || d.starts_with(&format!("{h}/")) })
+    !mcp.hidden.iter().any(|h| hides(h, md::dir(rel)))
 }
 
 /// A safe note path inside the folder: relative, no `..`, ending in `.md`.
@@ -52,147 +60,217 @@ fn clean_path(p: &str) -> Result<String, String> {
     Ok(if p.to_lowercase().ends_with(".md") { p } else { format!("{p}.md") })
 }
 
-fn text(t: impl Into<String>) -> Value {
-    json!({ "content": [{ "type": "text", "text": t.into() }] })
+/// The path for a new note. Its folders and its name are safe on every system, as in the app, and
+/// Quire shows a note there.
+fn new_path(ctx: &Ctx, p: &str) -> Result<String, String> {
+    let p = clean_path(p)?.split('/').map(md::clean_name).collect::<Vec<_>>().join("/");
+    if p.contains(char::is_control) || p.split('/').any(|c| c.is_empty() || crate::vault::skip(c)) {
+        return Err(format!("Quire does not show a note at {p}. Pick another name."));
+    }
+    // macOS and Windows open "private" for "Private", so the case of a letter does not count here.
+    let d = md::dir(&p).to_lowercase();
+    if ctx.mcp.hidden.iter().any(|h| hides(&h.to_lowercase(), &d)) {
+        return Err(format!("Quire hides {} from AI apps. Pick another folder.", if d.is_empty() { "the root notes".into() } else { format!("the folder {}", md::dir(&p)) }));
+    }
+    // A linked folder can lead out of the notes folder, and Quire does not read it.
+    let mut at = ctx.root.clone();
+    for part in md::dir(&p).split('/') {
+        at.push(part);
+        match std::fs::symlink_metadata(&at) {
+            Ok(m) if !m.is_dir() => return Err(format!("{part} is not a folder that Quire reads. Pick another folder.")),
+            _ => {}
+        }
+    }
+    Ok(p)
 }
 
-fn fail(t: impl Into<String>) -> Value {
-    json!({ "content": [{ "type": "text", "text": t.into() }], "isError": true })
+/// Whether something has this path, a broken link too.
+fn taken(ctx: &Ctx, rel: &str) -> bool {
+    std::fs::symlink_metadata(ctx.root.join(rel)).is_ok()
 }
 
-fn arg<'a>(a: &'a Value, k: &str) -> &'a str {
-    a.get(k).and_then(Value::as_str).unwrap_or("")
+/// The text argument `k`. None when the call leaves it out.
+fn opt<'a>(a: &'a Value, k: &str) -> Result<Option<&'a str>, String> {
+    match a.get(k) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s)),
+        Some(_) => Err(format!("The argument \"{k}\" must be text.")),
+    }
 }
 
+/// The text argument `k` of a tool that needs it.
+fn arg<'a>(a: &'a Value, k: &str) -> Result<&'a str, String> {
+    opt(a, k)?.ok_or_else(|| format!("The argument \"{k}\" is missing."))
+}
+
+/// Answers a tool call. An error is a result too, so the model can read it and try again.
 fn call(ctx: &Ctx, name: &str, a: &Value) -> Value {
-    if !MCP_TOOLS.iter().any(|t| t.0 == name) || !ctx.mcp.allows(name) {
-        return fail(format!("The tool {name} is turned off in Quire's settings."));
+    match run(ctx, name, a) {
+        Ok(t) => json!({ "content": [{ "type": "text", "text": t }] }),
+        Err(e) => json!({ "content": [{ "type": "text", "text": e }], "isError": true }),
+    }
+}
+
+fn run(ctx: &Ctx, name: &str, a: &Value) -> Result<String, String> {
+    // Quire does not run the HTTP server then, but an AI app can still start `quire mcp`.
+    if !ctx.mcp.enabled {
+        return Err("Quire's MCP server is turned off. Turn it on in Quire, under Settings, MCP.".into());
+    }
+    if !ctx.mcp.allows(name) {
+        return Err(format!("The tool {name} is turned off in Quire's settings."));
     }
     let write = MCP_TOOLS.iter().any(|t| t.0 == name && t.2);
     if write && ctx.mcp.confirm {
-        return fail("Quire is set to ask before changes, and this version cannot show that prompt yet. Turn off \"Ask before changes\" in Quire's MCP settings to allow edits.");
+        return Err("Quire is set to ask before changes, and this version cannot show that prompt yet. Turn off \"Ask before changes\" in Quire's MCP settings to allow edits.".into());
     }
-    let vault = match crate::vault::load(&ctx.root) {
-        Ok(v) => v,
-        Err(e) => return fail(format!("Cannot read the folder: {e}")),
-    };
-    let files: std::collections::BTreeMap<String, String> = vault.files.into_iter().filter(|(p, _)| visible(&ctx.mcp, p)).collect();
-    let get = |p: &str| -> Result<String, Value> {
-        let p = clean_path(p).map_err(fail)?;
-        if files.contains_key(&p) { Ok(p) } else { Err(fail(format!("No note at {p}"))) }
+    let _one = write.then(|| crate::vault::lock_notes(&ctx.root, crate::vault::LOCK_WAIT));
+    let vault = crate::vault::load(&ctx.root).map_err(|e| format!("Cannot read the folder: {e}"))?;
+    let (files, hidden): (Files, Files) = vault.files.into_iter().partition(|(p, _)| visible(&ctx.mcp, p));
+    let get = |p: &str| -> Result<String, String> {
+        if files.contains_key(p) {
+            return Ok(p.to_string());
+        }
+        let p = clean_path(p)?;
+        if files.contains_key(&p) { Ok(p) } else { Err(format!("No note at {p}")) }
     };
     match name {
         "list_notes" => {
-            let f = arg(a, "folder").trim_matches('/');
+            let f = opt(a, "folder")?.unwrap_or("").trim_matches('/');
             let list: Vec<&String> = files.keys().filter(|p| f.is_empty() || md::dir(p) == f || md::dir(p).starts_with(&format!("{f}/"))).collect();
-            text(serde_json::to_string_pretty(&json!({ "notes": list, "folders": vault.folders.iter().filter(|d| visible(&ctx.mcp, &format!("{d}/x.md"))).collect::<Vec<_>>() })).unwrap_or_default())
+            Ok(serde_json::to_string_pretty(&json!({ "notes": list, "folders": vault.folders.iter().filter(|d| visible(&ctx.mcp, &format!("{d}/x.md"))).collect::<Vec<_>>() })).unwrap_or_default())
         }
-        "read_note" => match get(arg(a, "path")) {
-            Ok(p) => text(files[&p].clone()),
-            Err(e) => e,
-        },
+        "read_note" => Ok(files[&get(arg(a, "path")?)?].clone()),
         "search_notes" => {
-            let q = arg(a, "query").trim();
+            let q = arg(a, "query")?.trim();
             if q.is_empty() {
-                return fail("The query is empty.");
+                return Err("The query is empty.".into());
             }
+            let (found, ql) = (md::search(&files, q), q.to_lowercase());
             let mut out = String::new();
-            for r in md::search(&files, q).iter().take(50) {
+            for r in found.iter().take(50) {
                 out.push_str(&format!("{}\n", r.path));
                 let lines: Vec<&str> = files[&r.path].split('\n').collect();
-                for h in r.hits.iter().take(5) {
-                    out.push_str(&format!("  {}: {}\n", h.line + 1, lines.get(h.line).unwrap_or(&"").trim()));
+                let hits: Vec<usize> = (0..lines.len()).filter(|i| r.count > 0 && lines[*i].to_lowercase().contains(&ql)).collect();
+                for h in hits.iter().take(5) {
+                    out.push_str(&format!("  {}: {}\n", h + 1, lines.get(*h).unwrap_or(&"").trim()));
+                }
+                if hits.len() > 5 {
+                    out.push_str(&format!("  These are 5 of {} lines.\n", hits.len()));
                 }
             }
-            text(if out.is_empty() { "No matches.".into() } else { out })
-        }
-        "get_backlinks" => match get(arg(a, "path")) {
-            Ok(p) => {
-                let b: Vec<String> = md::backlinks(&files, &p).into_iter().map(|(p, n)| format!("{p} ({n})")).collect();
-                text(if b.is_empty() { "No notes link here.".into() } else { b.join("\n") })
+            if found.len() > 50 {
+                out.push_str(&format!("These are 50 of {} notes. A longer query finds fewer notes.\n", found.len()));
             }
-            Err(e) => e,
-        },
+            Ok(if out.is_empty() { "No matches.".into() } else { out })
+        }
+        "get_backlinks" => {
+            let b: Vec<String> = md::backlinks(&files, &get(arg(a, "path")?)?).into_iter().map(|(p, n)| format!("{p} ({n})")).collect();
+            Ok(if b.is_empty() { "No notes link here.".into() } else { b.join("\n") })
+        }
         "create_note" => {
-            let p = match clean_path(arg(a, "path")) {
-                Ok(p) => p,
-                Err(e) => return fail(e),
-            };
-            if ctx.root.join(&p).exists() {
-                return fail(format!("A note already exists at {p}"));
+            let p = new_path(ctx, arg(a, "path")?)?;
+            let content = opt(a, "content")?.unwrap_or("");
+            if taken(ctx, &p) {
+                return Err(format!("A note already exists at {p}"));
             }
-            write_file(&ctx.root, &p, arg(a, "content")).map_or_else(|e| fail(e.to_string()), |_| text(format!("Created {p}")))
+            write_file(&ctx.root, &p, content).map_err(|e| e.to_string())?;
+            Ok(format!("Created {p}"))
         }
-        "update_note" => match get(arg(a, "path")) {
-            Ok(p) => {
-                let content = arg(a, "content");
-                let new = if arg(a, "mode") == "append" {
+        "update_note" => {
+            let p = get(arg(a, "path")?)?;
+            // Without a text, "replace" would empty the note.
+            let content = arg(a, "content")?;
+            if crate::lock::is_locked(&files[&p]) {
+                return Err(format!("{p} is locked with a password. Only Quire can change it, after you unlock it there."));
+            }
+            let new = match opt(a, "mode")?.unwrap_or("replace") {
+                "replace" => content.to_string(),
+                "append" => {
                     let old = &files[&p];
                     if old.is_empty() || old.ends_with('\n') { format!("{old}{content}") } else { format!("{old}\n{content}") }
-                } else {
-                    content.to_string()
-                };
-                write_file(&ctx.root, &p, &new).map_or_else(|e| fail(e.to_string()), |_| text(format!("Updated {p}")))
+                }
+                m => return Err(format!("The mode is \"replace\" or \"append\", not \"{m}\".")),
+            };
+            write_file(&ctx.root, &p, &new).map_err(|e| e.to_string())?;
+            Ok(format!("Updated {p}"))
+        }
+        "rename_note" => {
+            let p = get(arg(a, "path")?)?;
+            let name = md::clean_name(md::strip_md(arg(a, "new_name")?));
+            if name.is_empty() {
+                return Err("The new name is empty.".into());
             }
-            Err(e) => e,
-        },
-        "rename_note" => match get(arg(a, "path")) {
-            Ok(p) => {
-                let name = md::clean_name(md::strip_md(arg(a, "new_name")));
-                if name.is_empty() {
-                    return fail("The new name is empty.");
-                }
-                let np = md::join(md::dir(&p), &format!("{name}.md"));
-                if ctx.root.join(&np).exists() {
-                    return fail(format!("A note already exists at {np}"));
-                }
-                if let Err(e) = std::fs::rename(ctx.root.join(&p), ctx.root.join(&np)) {
-                    return fail(e.to_string());
-                }
-                let mut changed = 0;
-                if ctx.update_links {
-                    for (q, t) in &files {
-                        let nt = md::rewrite_links(t, md::base(&p), &name);
-                        if nt != *t {
-                            let q = if *q == p { np.clone() } else { q.clone() };
-                            if write_file(&ctx.root, &q, &nt).is_ok() {
-                                changed += 1;
-                            }
-                        }
+            if name.starts_with('.') {
+                return Err("The new name starts with a dot, and Quire does not show such a note.".into());
+            }
+            let np = md::join(md::dir(&p), &format!("{name}.md"));
+            if taken(ctx, &np) {
+                return Err(format!("A note already exists at {np}"));
+            }
+            std::fs::rename(ctx.root.join(&p), ctx.root.join(&np)).map_err(|e| e.to_string())?;
+            let mut changed = 0;
+            let mut failed = String::new();
+            if ctx.update_links {
+                // The links in hidden notes follow the rename too, but the answer keeps those notes out.
+                let mut all = files;
+                all.extend(hidden);
+                let before = md::Names::build(&all);
+                let text = all.remove(&p).unwrap_or_default();
+                all.insert(np.clone(), text);
+                let after = md::Names::build(&all);
+                for (q, nt) in md::relink(&all, &before, &after, &p, &np) {
+                    match write_file(&ctx.root, &q, &nt) {
+                        Ok(()) if visible(&ctx.mcp, &q) => changed += 1,
+                        Err(e) if visible(&ctx.mcp, &q) => failed.push_str(&format!(" The links in {q} are still the old ones: {e}.")),
+                        _ => {}
                     }
                 }
-                text(format!("Renamed {p} to {np}. Updated links in {changed} notes."))
             }
-            Err(e) => e,
-        },
-        "delete_note" => match get(arg(a, "path")) {
-            Ok(p) => {
-                let trash = ctx.root.join(".trash");
-                let dst = trash.join(p.replace('/', " - "));
-                std::fs::create_dir_all(&trash).and_then(|_| std::fs::rename(ctx.root.join(&p), dst)).map_or_else(|e| fail(e.to_string()), |_| text(format!("Moved {p} to the folder's .trash")))
-            }
-            Err(e) => e,
-        },
-        _ => fail("Unknown tool"),
+            Ok(format!("Renamed {p} to {np}. Updated links in {changed} {}.{failed}", if changed == 1 { "note" } else { "notes" }))
+        }
+        "delete_note" => {
+            let p = get(arg(a, "path")?)?;
+            crate::vault::delete_note(&ctx.root, &p).map_err(|e| e.to_string())?;
+            Ok(format!("Moved {p} to the folder's .trash"))
+        }
+        _ => Err("Unknown tool".into()),
     }
 }
 
+/// Writes a note in one step, as the app does. A read-only note stays as it is. The folders that
+/// a new note adds go away again when the note cannot be written.
 fn write_file(root: &Path, rel: &str, t: &str) -> std::io::Result<()> {
     let p = root.join(rel);
-    if let Some(d) = p.parent() {
-        std::fs::create_dir_all(d)?;
+    // The app puts a new file in the place of the old one, and that also works for a read-only note.
+    if let Err(e) = std::fs::OpenOptions::new().write(true).open(&p)
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        return Err(e);
     }
-    std::fs::write(p, t)
+    let added: Vec<&Path> = p.ancestors().skip(1).take_while(|d| !d.exists()).collect();
+    crate::vault::write_note(root, rel, t).inspect_err(|_| {
+        for d in added {
+            let _ = std::fs::remove_dir(d);
+        }
+    })
+}
+
+fn error(id: Option<&Value>, code: i32, message: String) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
 }
 
 /// Answers one JSON-RPC message. Notifications get no answer.
 pub fn handle(ctx: &Ctx, msg: &Value) -> Option<Value> {
-    let id = msg.get("id").cloned();
-    let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
-    let id = id?;
+    let Some(method) = msg.get("method").and_then(Value::as_str) else {
+        // The server asks the client for nothing, so it does not wait for an answer either.
+        let answer = msg.get("result").or(msg.get("error")).is_some();
+        return (!answer).then(|| error(msg.get("id"), -32600, "This is not a JSON-RPC request.".into()));
+    };
+    let id = msg.get("id")?;
     let result = match method {
         "initialize" => {
-            let v = msg.pointer("/params/protocolVersion").and_then(Value::as_str).unwrap_or(PROTOCOL);
+            let asked = msg.pointer("/params/protocolVersion").and_then(Value::as_str);
+            let v = VERSIONS.iter().find(|v| Some(**v) == asked).unwrap_or(&VERSIONS[VERSIONS.len() - 1]);
             json!({ "protocolVersion": v, "capabilities": { "tools": { "listChanged": false } }, "serverInfo": { "name": "quire", "version": env!("CARGO_PKG_VERSION") },
                 "instructions": "Notes are Markdown files. Link notes with [[Note name]] and tag them with #tag." })
         }
@@ -207,13 +285,26 @@ pub fn handle(ctx: &Ctx, msg: &Value) -> Option<Value> {
         }
         "tools/call" => {
             let name = msg.pointer("/params/name").and_then(Value::as_str).unwrap_or("");
-            let empty = json!({});
-            let a = msg.pointer("/params/arguments").unwrap_or(&empty);
-            call(ctx, name, a)
+            if !MCP_TOOLS.iter().any(|t| t.0 == name) {
+                return Some(error(Some(id), -32602, format!("Unknown tool: {name}")));
+            }
+            call(ctx, name, msg.pointer("/params/arguments").unwrap_or(&Value::Null))
         }
-        _ => return Some(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": format!("Unknown method {method}") } })),
+        _ => return Some(error(Some(id), -32601, format!("Unknown method {method}"))),
     };
     Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+}
+
+/// Answers one line or one HTTP body: a message, or a batch of them.
+fn reply(ctx: &Ctx, bytes: &[u8]) -> Option<Value> {
+    match serde_json::from_slice::<Value>(bytes) {
+        Ok(Value::Array(batch)) if !batch.is_empty() => {
+            let r: Vec<Value> = batch.iter().filter_map(|m| handle(ctx, m)).collect();
+            (!r.is_empty()).then(|| Value::Array(r))
+        }
+        Ok(m) => handle(ctx, &m),
+        Err(e) => Some(error(None, -32700, e.to_string())),
+    }
 }
 
 fn ctx_for(root: &Path) -> Ctx {
@@ -223,26 +314,21 @@ fn ctx_for(root: &Path) -> Ctx {
 
 /// `quire mcp --folder <path>`: serves the folder over stdio until stdin closes.
 pub fn serve_stdio(root: PathBuf) -> std::io::Result<()> {
-    let stdin = std::io::stdin();
-    let mut out = std::io::stdout().lock();
-    for line in stdin.lock().lines() {
-        let line = line?;
-        if line.trim().is_empty() {
-            continue;
-        }
-        let ctx = ctx_for(&root);
-        let reply = match serde_json::from_str::<Value>(&line) {
-            Ok(Value::Array(batch)) => {
-                let r: Vec<Value> = batch.iter().filter_map(|m| handle(&ctx, m)).collect();
-                (!r.is_empty()).then(|| Value::Array(r))
-            }
-            Ok(msg) => handle(&ctx, &msg),
-            Err(e) => Some(json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32700, "message": e.to_string() } })),
-        };
-        if let Some(r) = reply {
+    serve_lines(|| ctx_for(&root), std::io::stdin().lock(), std::io::stdout().lock())
+}
+
+/// Answers each line of `input` with a line in `out`. A line is bytes here, because one that is
+/// not UTF-8 is a mistake to answer, not the end of the input.
+pub fn serve_lines(ctx: impl Fn() -> Ctx, mut input: impl BufRead, mut out: impl Write) -> std::io::Result<()> {
+    let mut line = Vec::new();
+    while input.read_until(b'\n', &mut line)? > 0 {
+        if !line.trim_ascii().is_empty()
+            && let Some(r) = reply(&ctx(), &line)
+        {
             writeln!(out, "{r}")?;
             out.flush()?;
         }
+        line.clear();
     }
     Ok(())
 }
@@ -259,139 +345,250 @@ pub struct HttpServer {
     pub port: u16,
     pub cfg: Arc<Mutex<HttpCfg>>,
     stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Drop for HttpServer {
+    /// Closes the port before it returns, so the next server can take the same one.
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
+        // The thread waits for a connection, so this one lets it see the flag.
+        let woken = TcpStream::connect_timeout(&([127, 0, 0, 1], self.port).into(), Duration::from_secs(1)).is_ok();
+        if let Some(t) = self.thread.take().filter(|_| woken) {
+            let _ = t.join();
+        }
     }
 }
+
+/// The most connections at the same time. Each one holds a thread and an open file, and the app
+/// needs open files to save notes.
+const MAX_CONNS: usize = 32;
 
 /// Serves `POST /mcp` on 127.0.0.1:`port` with the Streamable HTTP transport's JSON replies.
 pub fn serve_http(port: u16, cfg: HttpCfg) -> std::io::Result<HttpServer> {
     let listener = TcpListener::bind(("127.0.0.1", port))?;
     let port = listener.local_addr()?.port();
-    listener.set_nonblocking(true)?;
     let cfg = Arc::new(Mutex::new(cfg));
     let stop = Arc::new(AtomicBool::new(false));
     let (c2, s2) = (cfg.clone(), stop.clone());
-    std::thread::Builder::new().name("quire-mcp-http".into()).spawn(move || {
-        while !s2.load(Ordering::SeqCst) {
-            match listener.accept() {
-                Ok((stream, _)) => {
-                    let c = c2.lock().map(|g| g.clone()).ok();
-                    if let Some(c) = c {
-                        std::thread::spawn(move || {
-                            let _ = http_conn(stream, &c);
-                        });
-                    }
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(150)),
-                Err(_) => std::thread::sleep(Duration::from_millis(150)),
+    let thread = std::thread::Builder::new().name("quire-mcp-http".into()).spawn(move || {
+        // Every open connection holds a copy, so the count goes down when its thread ends.
+        let open = Arc::new(());
+        loop {
+            let conn = listener.accept();
+            if s2.load(Ordering::SeqCst) {
+                return;
+            }
+            let Ok((mut stream, _)) = conn else {
+                std::thread::sleep(Duration::from_millis(150));
+                continue;
+            };
+            if Arc::strong_count(&open) > MAX_CONNS {
+                let _ = respond(&mut stream, Err(503));
+                continue;
+            }
+            let c = c2.lock().map(|g| g.clone()).ok();
+            if let Some(c) = c {
+                let held = open.clone();
+                let _ = std::thread::Builder::new().name("quire-mcp-conn".into()).spawn(move || {
+                    let _held = held;
+                    let _ = http_conn(stream, &c);
+                });
             }
         }
     })?;
-    Ok(HttpServer { port, cfg, stop })
+    Ok(HttpServer { port, cfg, stop, thread: Some(thread) })
 }
 
-fn http_conn(mut stream: TcpStream, cfg: &HttpCfg) -> std::io::Result<()> {
-    stream.set_nonblocking(false)?;
-    stream.set_read_timeout(Some(Duration::from_secs(10)))?;
-    let mut buf = Vec::new();
-    let mut tmp = [0u8; 8192];
-    let header_end = loop {
-        let n = stream.read(&mut tmp)?;
-        if n == 0 {
-            return Ok(());
+fn http_conn(stream: TcpStream, cfg: &HttpCfg) -> std::io::Result<()> {
+    let mut req = Request { stream, buf: Vec::new(), until: Instant::now() + Duration::from_secs(30) };
+    let answer = http_answer(&mut req, cfg);
+    respond(&mut req.stream, answer)?;
+    // The client can still send its body. A close with unread bytes resets the connection, and then
+    // the client can lose the answer. So read what comes, for a short time.
+    req.stream.shutdown(Shutdown::Write)?;
+    req.until = Instant::now() + Duration::from_secs(1);
+    while req.more().is_ok() {
+        req.buf.clear();
+    }
+    Ok(())
+}
+
+/// What a client sends on one connection. An error is the status code of the answer.
+struct Request {
+    stream: TcpStream,
+    buf: Vec<u8>,
+    /// The client has to send the whole request before this.
+    until: Instant,
+}
+
+impl Request {
+    /// Reads the next bytes into `buf`. They have to come within 10 seconds.
+    fn more(&mut self) -> Result<(), u16> {
+        let left = self.until.saturating_duration_since(Instant::now()).min(Duration::from_secs(10));
+        if left.is_zero() || self.stream.set_read_timeout(Some(left)).is_err() {
+            return Err(408);
         }
-        buf.extend_from_slice(&tmp[..n]);
-        if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            break i + 4;
-        }
-        if buf.len() > 64 * 1024 {
-            return respond(&mut stream, 431, "", "");
-        }
-    };
-    let head = String::from_utf8_lossy(&buf[..header_end]).to_string();
-    let mut lines = head.lines();
-    let first = lines.next().unwrap_or("");
-    let mut parts = first.split_whitespace();
-    let (method, path) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
-    let mut len = 0usize;
-    let mut auth = String::new();
-    let mut origin = String::new();
-    for l in lines {
-        let Some((k, v)) = l.split_once(':') else { continue };
-        match k.trim().to_ascii_lowercase().as_str() {
-            "content-length" => len = v.trim().parse().unwrap_or(0),
-            "authorization" => auth = v.trim().to_string(),
-            "origin" => origin = v.trim().to_string(),
-            _ => {}
+        let mut tmp = [0u8; 8192];
+        match self.stream.read(&mut tmp) {
+            Ok(0) => Err(400),
+            Ok(n) => {
+                self.buf.extend_from_slice(&tmp[..n]);
+                Ok(())
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => Ok(()),
+            Err(_) => Err(408),
         }
     }
+
+    /// Where `end` comes, from `at` on. `code` is for a client that sends more than `max` bytes
+    /// without it.
+    fn find(&mut self, at: usize, end: &[u8], max: usize, code: u16) -> Result<usize, u16> {
+        loop {
+            if let Some(i) = self.buf[at..].windows(end.len()).position(|w| w == end) {
+                return Ok(at + i);
+            }
+            if self.buf.len() - at > max {
+                return Err(code);
+            }
+            self.more()?;
+        }
+    }
+
+    /// The `n` bytes from `at` on.
+    fn take(&mut self, at: usize, n: usize) -> Result<&[u8], u16> {
+        while self.buf.len() < at + n {
+            self.more()?;
+        }
+        Ok(&self.buf[at..at + n])
+    }
+
+    /// A body in chunks, from `at` on. A line with the size comes before each chunk, and the size 0
+    /// ends the body.
+    fn chunks(&mut self, mut at: usize) -> Result<Vec<u8>, u16> {
+        let mut out = Vec::new();
+        loop {
+            let end = self.find(at, b"\r\n", 1024, 400)?;
+            let line = String::from_utf8_lossy(&self.buf[at..end]);
+            let size = usize::from_str_radix(line.split(';').next().unwrap_or("").trim(), 16).map_err(size_code)?;
+            if size > MAX_BODY - out.len() {
+                return Err(413);
+            }
+            if size == 0 {
+                return Ok(out);
+            }
+            let chunk = self.take(end + 2, size + 2)?;
+            out.extend_from_slice(chunk.strip_suffix(b"\r\n").ok_or(400u16)?);
+            at = end + 2 + size + 2;
+        }
+    }
+}
+
+/// The status code for a size that Quire cannot read as a number.
+fn size_code(e: std::num::ParseIntError) -> u16 {
+    if *e.kind() == std::num::IntErrorKind::PosOverflow { 413 } else { 400 }
+}
+
+/// The largest request body, and the largest head of a request.
+const MAX_BODY: usize = 8 << 20;
+const MAX_HEAD: usize = 64 << 10;
+
+fn http_answer(req: &mut Request, cfg: &HttpCfg) -> Result<Option<Value>, u16> {
+    let end = req.find(0, b"\r\n\r\n", MAX_HEAD, 431)?;
+    let head = String::from_utf8_lossy(&req.buf[..end]).to_string();
+    let mut first = head.lines().next().unwrap_or("").split_whitespace();
+    let (method, path) = (first.next().unwrap_or(""), first.next().unwrap_or(""));
+    let header = |name: &str| head.lines().skip(1).filter_map(|l| l.split_once(':')).find(|(k, _)| k.trim().eq_ignore_ascii_case(name)).map(|(_, v)| v.trim());
     if path.split('?').next() != Some("/mcp") {
-        return respond(&mut stream, 404, "", "");
+        return Err(404);
     }
-    // Browsers may only reach the server from a local page.
-    if !origin.is_empty() && !(origin.starts_with("http://127.0.0.1") || origin.starts_with("http://localhost")) {
-        return respond(&mut stream, 403, "", "");
+    if header("origin").is_some_and(|o| !local_origin(o)) {
+        return Err(403);
     }
-    let token = auth.strip_prefix("Bearer ").unwrap_or("");
-    if cfg.mcp.token.is_empty() || !constant_eq(token.as_bytes(), cfg.mcp.token.as_bytes()) {
-        return respond(&mut stream, 401, "application/json", r#"{"error":"missing or wrong token"}"#);
+    let (scheme, token) = header("authorization").and_then(|a| a.split_once(' ')).unwrap_or_default();
+    if cfg.mcp.token.is_empty() || !scheme.eq_ignore_ascii_case("Bearer") || !constant_eq(token.trim().as_bytes(), cfg.mcp.token.as_bytes()) {
+        return Err(401);
     }
     if method != "POST" {
-        return respond(&mut stream, 405, "", "");
+        return Err(405);
     }
-    if len > 8 * 1024 * 1024 {
-        return respond(&mut stream, 413, "", "");
-    }
-    let mut body = buf[header_end..].to_vec();
-    while body.len() < len {
-        let n = stream.read(&mut tmp)?;
-        if n == 0 {
-            break;
-        }
-        body.extend_from_slice(&tmp[..n]);
-    }
-    let ctx = Ctx { root: cfg.root.clone(), mcp: cfg.mcp.clone(), update_links: cfg.update_links };
-    let reply = match serde_json::from_slice::<Value>(&body) {
-        Ok(Value::Array(batch)) => {
-            let r: Vec<Value> = batch.iter().filter_map(|m| handle(&ctx, m)).collect();
-            (!r.is_empty()).then(|| Value::Array(r))
-        }
-        Ok(m) => handle(&ctx, &m),
-        Err(e) => Some(json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32700, "message": e.to_string() } })),
+    let len = match (header("transfer-encoding"), header("content-length")) {
+        (Some(t), _) if t.eq_ignore_ascii_case("chunked") => None,
+        (Some(_), _) => return Err(501),
+        (None, Some(l)) => Some(l.parse::<usize>().map_err(size_code)?),
+        (None, None) => return Err(411),
     };
-    match reply {
-        Some(r) => respond(&mut stream, 200, "application/json", &r.to_string()),
-        None => respond(&mut stream, 202, "", ""),
+    if len.is_some_and(|n| n > MAX_BODY) {
+        return Err(413);
     }
+    if header("expect").is_some_and(|e| e.eq_ignore_ascii_case("100-continue")) {
+        req.stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n").map_err(|_| 408u16)?;
+    }
+    let body = match len {
+        Some(n) => req.take(end + 4, n)?.to_vec(),
+        None => req.chunks(end + 4)?,
+    };
+    let ctx = Ctx { root: cfg.root.clone(), mcp: cfg.mcp.clone(), update_links: cfg.update_links };
+    Ok(reply(&ctx, &body))
+}
+
+/// Whether a browser sent the request from a page on this computer. The whole host counts, because
+/// "http://localhost.example.com" is somewhere else.
+fn local_origin(origin: &str) -> bool {
+    let host = origin.strip_prefix("http://").map(|h| h.split_once(':').map_or(h, |(h, _)| h));
+    matches!(host, Some("127.0.0.1" | "localhost"))
 }
 
 fn constant_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
-fn respond(s: &mut TcpStream, code: u16, ctype: &str, body: &str) -> std::io::Result<()> {
-    let reason = match code {
-        200 => "OK",
-        202 => "Accepted",
-        401 => "Unauthorized",
-        403 => "Forbidden",
-        404 => "Not Found",
-        405 => "Method Not Allowed",
-        413 => "Payload Too Large",
-        _ => "Error",
+fn respond(s: &mut TcpStream, answer: Result<Option<Value>, u16>) -> std::io::Result<()> {
+    let (code, body) = match answer {
+        Ok(Some(v)) => (200, v.to_string()),
+        Ok(None) => (202, String::new()),
+        Err(401) => (401, r#"{"error":"missing or wrong token"}"#.to_string()),
+        Err(code) => (code, String::new()),
     };
-    let mut h = format!("HTTP/1.1 {code} {reason}\r\nContent-Length: {}\r\nConnection: close\r\n", body.len());
-    if !ctype.is_empty() {
-        h.push_str(&format!("Content-Type: {ctype}\r\n"));
+    // The second text is a header that the code needs.
+    let (reason, extra) = match code {
+        200 => ("OK", ""),
+        202 => ("Accepted", ""),
+        400 => ("Bad Request", ""),
+        401 => ("Unauthorized", "WWW-Authenticate: Bearer\r\n"),
+        403 => ("Forbidden", ""),
+        404 => ("Not Found", ""),
+        405 => ("Method Not Allowed", "Allow: POST\r\n"),
+        408 => ("Request Timeout", ""),
+        411 => ("Length Required", ""),
+        413 => ("Payload Too Large", ""),
+        431 => ("Request Header Fields Too Large", ""),
+        501 => ("Not Implemented", ""),
+        503 => ("Service Unavailable", ""),
+        _ => ("Error", ""),
+    };
+    let ctype = if body.is_empty() { "" } else { "Content-Type: application/json\r\n" };
+    let len = body.len();
+    let answer = format!("HTTP/1.1 {code} {reason}\r\nContent-Length: {len}\r\nConnection: close\r\n{extra}{ctype}\r\n{body}");
+    send(s, answer.as_bytes(), Duration::from_secs(30))
+}
+
+/// Sends an answer. A client that does not read it holds the thread, so it has only `time` for that.
+fn send(s: &mut TcpStream, mut bytes: &[u8], time: Duration) -> std::io::Result<()> {
+    let until = Instant::now() + time;
+    while !bytes.is_empty() {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        s.set_write_timeout(Some(left))?;
+        match s.write(bytes) {
+            Ok(n) => bytes = &bytes[n..],
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
     }
-    h.push_str("\r\n");
-    s.write_all(h.as_bytes())?;
-    s.write_all(body.as_bytes())?;
-    s.flush()
+    Ok(())
 }
 
 #[cfg(test)]
@@ -400,6 +597,7 @@ mod tests {
 
     fn ctx(root: &Path) -> Ctx {
         let mut m = Mcp::default();
+        m.enabled = true;
         m.access = "write".into();
         m.confirm = false;
         m.tools.insert("rename_note".into(), true);
@@ -429,6 +627,20 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A name without `.md` can have a letter such as `ø` where the extension would start.
+    #[test]
+    fn a_note_gets_a_norwegian_name() {
+        let dir = std::env::temp_dir().join(format!("quire-mcp-name-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("A.md"), "# A").unwrap();
+        let c = ctx(&dir);
+        let r = handle(&c, &json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"rename_note","arguments":{"path":"A.md","new_name":"Møte"}}})).unwrap();
+        assert!(r["result"].get("isError").is_none(), "{r}");
+        assert_eq!(std::fs::read_to_string(dir.join("Møte.md")).unwrap(), "# A");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn http_needs_the_token_and_answers_json_rpc() {
         let dir = std::env::temp_dir().join(format!("quire-mcp-http-{}", std::process::id()));
@@ -451,5 +663,33 @@ mod tests {
         assert!(ok.contains("read_note"));
         drop(srv);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_slow_client_runs_out_of_time() {
+        let l = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let mut client = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        let start = Instant::now();
+        let mut req = Request { stream: l.accept().unwrap().0, buf: Vec::new(), until: start + Duration::from_millis(200) };
+        let slow = std::thread::spawn(move || {
+            while client.write_all(b"x").is_ok() {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        });
+        assert_eq!(req.find(0, b"\r\n\r\n", MAX_HEAD, 431), Err(408));
+        assert!(start.elapsed() < Duration::from_secs(5));
+        drop(req);
+        slow.join().unwrap();
+    }
+
+    #[test]
+    fn a_client_that_does_not_read_loses_the_connection() {
+        let l = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let _client = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        let mut s = l.accept().unwrap().0;
+        let start = Instant::now();
+        // More than the system keeps for a client that is late.
+        send(&mut s, &vec![b'x'; 64 << 20], Duration::from_millis(200)).unwrap_err();
+        assert!(start.elapsed() < Duration::from_secs(5));
     }
 }

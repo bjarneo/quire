@@ -6,20 +6,33 @@
 mod app;
 mod cli;
 mod commands;
+#[cfg(test)]
+mod data_tests;
 mod dictation;
+mod files;
 mod folders;
 mod format;
 mod html2md;
 mod images;
+mod inline;
+#[cfg(test)]
+mod interaction_tests;
 mod keys;
 mod lock;
 mod lock_app;
 #[cfg(test)]
 mod look_tests;
+#[cfg(test)]
+mod markdown_tests;
 mod mcp;
+#[cfg(test)]
+mod mcp_tests;
 mod md;
+mod order;
 mod pins;
 mod sample;
+#[cfg(test)]
+mod speed_tests;
 mod store;
 mod sync;
 mod theme;

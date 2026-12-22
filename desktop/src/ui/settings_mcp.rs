@@ -15,9 +15,10 @@ pub fn config_json(v: V) -> String {
     let s = v.s;
     let m = &s.settings().mcp;
     let path = s.vault.as_ref().map_or_else(String::new, |x| x.path.to_string_lossy().into_owned());
-    let exe = std::env::current_exe().ok().map_or_else(|| "quire".to_string(), |p| p.to_string_lossy().into_owned());
+    let exe = crate::update::current_exe().map_or_else(|_| "quire".to_string(), |p| p.to_string_lossy().into_owned());
     let server = if m.transport == "http" {
-        serde_json::json!({ "url": url(v), "headers": { "Authorization": format!("Bearer {}", m.token) } })
+        // Claude Code refuses an address without a type.
+        serde_json::json!({ "type": "http", "url": url(v), "headers": { "Authorization": format!("Bearer {}", m.token) } })
     } else {
         serde_json::json!({ "command": exe, "args": ["mcp", "--folder", path] })
     };
@@ -156,12 +157,13 @@ pub fn mcp(v: V) -> El {
     let mut list = vec![(String::new(), "root notes".to_string())];
     list.extend(s.folder_list().into_iter().map(|f| (f.clone(), format!("{f}/"))));
     for (i, (val, lbl)) in list.into_iter().enumerate() {
-        let on = !hidden.contains(&val);
+        // A hidden folder hides the folders in it too.
+        let on = !hidden.iter().any(|h| crate::mcp::hides(h, &val));
         let mut chip = choice(p, format!("mf-{i}"), &lbl, on).role("checkbox").on_press(move |s: &mut App| {
             let h = &mut s.settings_mut().mcp.hidden;
             if let Some(k) = h.iter().position(|x| *x == val) {
                 h.remove(k);
-            } else {
+            } else if on {
                 h.push(val.clone());
             }
         });
@@ -177,7 +179,7 @@ pub fn mcp(v: V) -> El {
             v,
             "confirm",
             "Ask before changes",
-            Some("Quire shows the change and waits for you to approve it."),
+            Some("Quire has no prompt for this yet. While this is on, tools that write give an error."),
             switch(p, "confirm-switch", m.confirm, "Ask before changes", |s, _| {
                 let e = s.settings().mcp.confirm;
                 s.settings_mut().mcp.confirm = !e;
@@ -189,10 +191,10 @@ pub fn mcp(v: V) -> El {
     let status = if http {
         match &s.mcp_http_error {
             Some(e) => e.clone(),
-            None => format!("ready on 127.0.0.1:{} · {n_on} {} · waiting for a client", m.port, if n_on == 1 { "tool" } else { "tools" }),
+            None => format!("ready on 127.0.0.1:{} · {n_on} {}", m.port, if n_on == 1 { "tool" } else { "tools" }),
         }
     } else {
-        format!("ready on stdio · {n_on} {} · waiting for a client", if n_on == 1 { "tool" } else { "tools" })
+        format!("ready on stdio · {n_on} {}", if n_on == 1 { "tool" } else { "tools" })
     };
     let cfg_copy = cfg.clone();
     c.child(

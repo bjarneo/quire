@@ -37,11 +37,12 @@ pub fn palette(v: V) -> El {
                 .color(p.ink)
                 .placeholder(if cmds { "Type a command…" } else { "Find a note by name…" }, p.mute)
                 .caret(p.ink, p.sel)
-                .on_edit(|s: &mut App| &mut s.palette.get_or_insert_with(|| crate::app::Palette { mode: PalMode::Files, q: rune::TextEdit::new(""), idx: 0 }).q)
-                .on_input_change(|s: &mut App, _| {
+                .on_edit(|s: &mut App| s.palette.as_mut().map_or(&mut s.closed_field, |p| &mut p.q))
+                .on_input_change(|s: &mut App, tx| {
                     if let Some(p) = &mut s.palette {
                         p.idx = 0;
                     }
+                    tx.scroll_to_instant("pal-scroll", 0.0, 0.0);
                 })
                 .on_input_key(on_pal_key),
         );
@@ -70,12 +71,11 @@ pub fn palette(v: V) -> El {
                 .radius(7.0)
                 .fill(if on { p.act } else { Color::TRANSPARENT })
                 .role("option")
-                .on_hover(move |s: &mut App| {
-                    if let Some(p) = &mut s.palette {
-                        if p.idx != i {
-                            p.idx = i;
-                        }
-                    }
+                // The pointer selects a row only when it moves. A list that opens or scrolls under
+                // a pointer at rest keeps the row that the keys selected.
+                .on_pointer_move_local(move |s: &mut App, _, tx| match &mut s.palette {
+                    Some(p) if p.idx != i => p.idx = i,
+                    _ => tx.live_only(),
                 })
                 .on_press_tx(move |s: &mut App, tx| commands::run(s, action.clone(), tx))
                 .child(rich(t, spans).font(sans(14.0, 400.0)).color(p.ink).truncate().grow(1.0).shrink().min_w(0.0))

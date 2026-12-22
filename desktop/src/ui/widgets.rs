@@ -149,6 +149,7 @@ pub fn icon_toggle(p: &Pal, key: &str, glyph: &'static Icon, size: f32, help: &s
         .hover(p.hover)
         .press(p.act)
         .hover_group()
+        .role("button")
         .label(help)
         .help(help)
         .child(icon(glyph, size).color(rest).group_color(near))

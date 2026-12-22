@@ -4,6 +4,8 @@
 //! with transparent text lies over them and takes the typing. Both lay out the same text in the
 //! same font at the same width, so the caret and selection land on the drawn glyphs.
 
+use std::ops::Range;
+
 use rune::{Color, El, Key, KeyEvent, ScrollSpec, Span, TextEdit, TextStyle, Tx, col, el, rich, row, text, text_input};
 
 use super::scroll_bar::{TRACK, scroll_area};
@@ -11,7 +13,7 @@ use super::widgets::label;
 use super::{V, outline, preview, sidebar};
 use crate::app::{App, Mode};
 use crate::keys::k;
-use crate::md::{self, Tok};
+use crate::md::{self, Line, Tok, Token};
 use crate::theme::{self, Pal, mono, sans};
 
 pub fn body(v: V) -> El {
@@ -25,14 +27,17 @@ pub fn body(v: V) -> El {
     let corner = if round { [10.0, 0.0, 0.0, 0.0] } else { [0.0; 4] };
     let mut sheet = col().key("sheet").grow(1.0).min_w(0.0).min_h(0.0).fill(p.bg).clip_corners(corner).corners(corner);
     if v.has_doc() {
-        // Image files dropped on the note link at the caret. Wayland gives no file drops yet,
-        // so there a copied file or image goes in with paste.
+        // Image files dropped on the note link at the caret. For other files a notice says what a
+        // note takes.
         sheet = sheet
             .on_drop_files(|s: &mut App, files, tx| {
                 s.drop_over = false;
                 s.insert_images(files, tx);
             })
             .accepts_extensions(&md::IMAGE_EXT)
+            .on_drop_rejected(|s: &mut App, files, tx| {
+                s.insert_images(files, tx);
+            })
             .on_drop_hover(|s: &mut App, over, _| s.drop_over = over);
         if v.s.drop_over {
             sheet = sheet.box_shadow(rune::Shadow { x: 0.0, y: 0.0, blur: 0.0, spread: 2.0, color: p.acc, inset: true });
@@ -197,6 +202,8 @@ fn toolbar(v: V) -> El {
         // A press between the buttons stays on the toolbar. The column under it would move
         // the caret to the end of the note.
         .on_press(|_: &mut App| {})
+        // The buttons leave the keys in the note.
+        .preserve_focus_on_press(true)
         .role("toolbar")
         .label("Formatting")
         .child(fmt("fmt-bold", &BOLD, "Bold", &["Mod", "B"], Fmt::Bold))
@@ -270,7 +277,7 @@ fn crumb(v: V) -> El {
                                 .w_full()
                                 .color(p.ink)
                                 .caret(p.ink, p.sel)
-                                .on_edit(|s: &mut App| s.renaming.get_or_insert_with(|| TextEdit::new("")))
+                                .on_edit(|s: &mut App| s.renaming.as_mut().unwrap_or(&mut s.closed_field))
                                 .on_submit(|s: &mut App, tx| s.commit_rename(tx))
                                 .on_input_key(|s: &mut App, ev: &KeyEvent, tx: &mut Tx| {
                                     if ev.key == Key::Escape {
@@ -291,6 +298,10 @@ fn crumb(v: V) -> El {
 /// How far the fill of a code block goes past its text on the left and the right.
 const CODE_PAD: f32 = 12.0;
 
+/// Lines in one cached part of the source. Typing builds the part around the caret again. For
+/// the rest of a long note, a frame checks one version for each part.
+const PART: usize = 64;
+
 fn source(v: V) -> El {
     let p = v.p;
     let s = v.s;
@@ -299,58 +310,48 @@ fn source(v: V) -> El {
     let edit = s.active.as_ref().and_then(|a| s.edits.get(a));
     let caret = edit.map_or(0, |e| e.focus.min(doc.len()));
     let dim = if v.focus() && s.settings().dim_focus { Some(md::para_range(doc, caret)) } else { None };
+    // Typewriter scrolling needs the row of the caret, so the letter at the caret gets a key.
+    let row_at = (v.focus() && s.settings().typewriter).then(|| md::line_col(doc, caret));
 
     let mut mirror = col().key("hl").w_full().a11y_hidden();
-    let mut fence = false;
-    // Each line is cached: typing inside a line builds only that line again. A palette keeps its
-    // address, so a new theme or a new accent draws every line again.
-    let theme_id = (std::ptr::from_ref(p) as usize, s.settings().font.clone(), s.settings().size, s.names_gen);
-    // A line is a table row only with the lines around it, so the table parts come first.
-    let tables = md::table_lines(doc);
-    let last = doc.split('\n').count() - 1;
-    for (i, ln) in doc.split('\n').enumerate() {
-        let is_f = md::is_fence(ln);
-        let in_code = is_f || fence;
-        let opacity = dim.map(|(a, b)| if i < a || i > b { 0.28f32 } else { 1.0 });
-        let table = tables.get(i).copied().flatten();
-        // The first and the last line of a code block have its round corners.
-        let ends = (in_code && !fence, in_code && ((is_f && fence) || i == last));
-        let version = (ln, in_code, is_f, ends, table, opacity.map(f32::to_bits), &theme_id);
+    // A palette keeps its address, so a new theme or a new accent draws every line again.
+    let look = (std::ptr::from_ref(p) as usize, &s.settings().font, s.settings().size, s.names_gen);
+    // What a line is can depend on the lines around it, so the kinds come first.
+    let lines: Vec<&str> = doc.split('\n').collect();
+    let kinds = md::line_kinds(&lines);
+    let code = |i: usize| matches!(kinds.get(i), Some(Line::Fence | Line::Code));
+    // Whether the code block of the line above goes on.
+    let mut open = false;
+    // The first and the last line of a code block have its round corners.
+    let ends: Vec<(bool, bool)> = (0..lines.len())
+        .map(|i| {
+            let ends = (code(i) && !open, code(i) && ((kinds[i] == Line::Fence && open) || !code(i + 1)));
+            open = code(i) && !ends.1;
+            ends
+        })
+        .collect();
+    for (n, part) in lines.chunks(PART).enumerate() {
+        let from = n * PART;
+        let to = from + part.len();
+        let (kinds, ends) = (&kinds[from..to], &ends[from..to]);
+        // The lines of this part that focus mode does not dim.
+        let bright = dim.map(|(a, b)| a.max(from)..(b + 1).min(to)).map(|r| if r.is_empty() { 0..0 } else { r });
+        // The line of the caret and the byte in it, when it is in this part.
+        let caret_in = row_at.filter(|(i, _)| (from..to).contains(i)).map(|(i, start)| (i, caret - start));
         let names = &s.names;
-        mirror = mirror.child(rune::memo(format!("ln-{i}"), version, || {
-            let mut line_el;
-            if in_code {
-                let spans = if is_f { vec![Span { color: Some(p.mark), ..Span::new(0, ln.len()) }] } else { Vec::new() };
-                // The fill is wider than the text, and the text keeps its place under the input.
-                let (top, bottom) = (if ends.0 { 6.0 } else { 0.0 }, if ends.1 { 6.0 } else { 0.0 });
-                line_el = rich(if ln.is_empty() { " ".to_string() } else { ln.to_string() }, spans)
-                    .fill(p.code)
-                    .corners([top, top, bottom, bottom])
-                    .mx(-CODE_PAD)
-                    .px(CODE_PAD)
-                    .color(p.ink2);
-            } else {
-                let (spans, strikes) = match table {
-                    Some(t) => hl_table(p, ln, t, names),
-                    None => hl_line(p, ln, names),
-                };
-                line_el = rich(if ln.is_empty() { " ".to_string() } else { ln.to_string() }, spans).color(p.ink).span_radius(3.0);
-                for (a, b, c) in strikes {
-                    line_el = line_el.strike(a, b, Some(c));
+        mirror = mirror.child(rune::memo(format!("part-{n}"), (part, kinds, ends, &bright, caret_in, &look), || {
+            col().w_full().children(part.iter().enumerate().map(|(k, ln)| {
+                let i = from + k;
+                let mut line = source_line(p, ln, kinds[k], ends[k], names).font(style).wrap().key(format!("ln-{i}"));
+                if let Some((_, at)) = caret_in.filter(|(n, _)| *n == i) {
+                    line = line.text_highlight(rune::TextHighlight::new(letter_at(ln, at), Color::TRANSPARENT).key("caret-row"));
                 }
-            }
-            line_el = line_el.font(style).wrap();
-            if !in_code {
-                line_el = line_el.w_full();
-            }
-            if let Some(o) = opacity {
-                line_el = line_el.opacity(o).opacity_motion(rune::Spring::new(0.2, 0.0));
-            }
-            line_el
+                match &bright {
+                    Some(r) => line.opacity(if r.contains(&i) { 1.0 } else { 0.28 }).opacity_motion(rune::Spring::new(0.2, 0.0)),
+                    None => line,
+                }
+            }))
         }));
-        if is_f {
-            fence = !fence;
-        }
     }
 
     let empty = TextEdit::new("");
@@ -368,8 +369,26 @@ fn source(v: V) -> El {
             typewriter(s, tx);
         })
         .on_input_paste(|s: &mut App, content, tx| s.paste_content(content, tx))
-        .on_input_key(on_editor_key);
+        .on_input_key(on_editor_key)
+        // Each line has its own layout, so a key press shapes one line and not the whole note.
+        .dir_by_paragraph();
     el().key("source").w_full().child(mirror).child(input)
+}
+
+/// One line of the source with its highlights. `ends` says whether it is the first and the last
+/// line of its code block.
+fn source_line(p: &Pal, ln: &str, kind: Line, ends: (bool, bool), names: &md::Names) -> El {
+    #[cfg(test)]
+    crate::speed_tests::ran("source_line");
+    let text = if ln.is_empty() { " ".to_string() } else { ln.to_string() };
+    if matches!(kind, Line::Fence | Line::Code) {
+        let spans = if kind == Line::Fence { vec![Span { color: Some(p.mark), ..Span::new(0, ln.len()) }] } else { Vec::new() };
+        // The fill is wider than the text, and the text keeps its place under the input.
+        let (top, bottom) = (if ends.0 { 6.0 } else { 0.0 }, if ends.1 { 6.0 } else { 0.0 });
+        return rich(text, spans).fill(p.code).corners([top, top, bottom, bottom]).mx(-CODE_PAD).px(CODE_PAD).color(p.ink2);
+    }
+    let (spans, strikes) = hl_line(p, ln, kind, names);
+    strikes.into_iter().fold(rich(text, spans).color(p.ink).span_radius(3.0).w_full(), |line, (a, b, c)| line.strike(a, b, Some(c)))
 }
 
 /// Numbers the ordered list at the caret again. The caret stays after its item's marker.
@@ -385,32 +404,59 @@ fn renumber_at_caret(e: &mut TextEdit) {
     e.set_selection(c, c);
 }
 
-/// In focus mode, keeps the line being typed near the middle of the window.
+/// Tab: two spaces at the caret, or before each selected line. Selected text stays.
+fn indent(e: &mut TextEdit) {
+    let (a, b) = (e.anchor.min(e.focus), e.anchor.max(e.focus));
+    if a == b {
+        e.insert("  ");
+        return;
+    }
+    let first = e.text[..a].rfind('\n').map_or(0, |i| i + 1);
+    // A selection of whole lines ends at the start of the next line. That line stays.
+    let last = if e.text[..b].ends_with('\n') { b - 1 } else { b };
+    let pad = |l: &str| if l.is_empty() { String::new() } else { format!("  {l}") };
+    let lines: Vec<String> = e.text[first..last].split('\n').map(pad).collect();
+    let lines = lines.join("\n");
+    let (a2, b2) = (if e.text[first..].starts_with('\n') { a } else { a + 2 }, b + lines.len() - (last - first));
+    let (anchor, focus) = if e.anchor <= e.focus { (a2, b2) } else { (b2, a2) };
+    e.undo_group(|e| {
+        e.set_selection(first, last);
+        e.insert(&lines);
+        e.set_selection(anchor, focus);
+    });
+}
+
+/// The bytes of the letter at `col` in a line, or of the last letter at the end of the line.
+fn letter_at(line: &str, col: usize) -> std::ops::Range<usize> {
+    let start = if col < line.len() { col } else { line.char_indices().last().map_or(0, |(i, _)| i) };
+    start..start + line[start..].chars().next().map_or(0, char::len_utf8)
+}
+
+/// In focus mode, keeps the line being typed near the middle of the window. In a paragraph that
+/// wraps, it is the row of the caret.
 fn typewriter(s: &mut App, tx: &mut Tx) {
     if !(s.focus && s.settings().typewriter) {
         return;
     }
     let text = s.active_text().to_string();
     let caret = s.cur_edit().focus.min(text.len());
-    let (line, _) = md::line_col(&text, caret);
+    let (line, start) = md::line_col(&text, caret);
+    let empty = text[start..].split('\n').next().is_none_or(str::is_empty);
     let lh = s.settings().size as f32 * 1.75;
     let vh = s.view_h.get();
-    tx.scroll_key_to(format!("ln-{line}"), (vh * 0.42 - lh / 2.0).max(0.0));
+    // An empty line has no letter, so the line itself lands there.
+    let key = if empty { format!("ln-{line}") } else { "caret-row".into() };
+    tx.scroll_key_to(key, (vh * 0.42 - lh / 2.0).max(0.0));
 }
 
-/// The `[[link]]` around the caret, if any.
+/// The note that the `[[link]]` around the caret names, if any. Code holds no links.
 pub fn link_at_caret(text: &str, caret: usize) -> Option<String> {
     let (_, ls) = md::line_col(text, caret);
     let le = text[ls..].find('\n').map_or(text.len(), |n| ls + n);
-    let line = &text[ls..le];
     let col = caret - ls;
-    for (t, r) in md::inline_tokens(line) {
-        // `[[cat.png]]` names an image, not a note, so there is no note to open or make.
-        if t == Tok::Wiki && col >= r.start && col <= r.end && !md::is_image(&md::link_target(&line[r.start + 2..r.end - 2])) {
-            return Some(md::link_target(&line[r.start + 2..r.end - 2]).to_string());
-        }
-    }
-    None
+    // `[[cat.png]]` names an image, not a note, so there is no note to open or make.
+    let link = md::inline_tokens(&text[ls..le]).into_iter().find(|t| t.kind == Tok::Wiki && t.range.start <= col && col <= t.range.end && !md::is_image(&t.url))?;
+    (!md::in_code(text, ls)).then_some(link.url)
 }
 
 pub fn follow_link_at_caret(s: &mut App, tx: &mut Tx) {
@@ -426,16 +472,10 @@ fn on_editor_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     s.key_moved = true;
     let m = ev.mods;
     match &ev.key {
-        // The field would keep Escape, so focus mode and open menus take it here.
-        Key::Escape => s.escape(tx),
-        Key::Command(c) if (*c == 'b' || *c == 'i') && !m.shift && !m.alt => {
-            let mk = if *c == 'b' { "**" } else { "*" };
-            let e = s.cur_edit();
-            let (a, b) = (e.anchor.min(e.focus), e.anchor.max(e.focus));
-            let sel = e.text[a..b].to_string();
-            e.insert(&format!("{mk}{sel}{mk}"));
-            e.set_selection(a + mk.len(), a + mk.len() + sel.len());
-            s.after_edit();
+        // The field would keep Escape, so focus mode and open menus take it here. With nothing
+        // open, the field would give up the keys, and the next words would be lost.
+        Key::Escape => {
+            s.escape(tx);
             true
         }
         Key::Enter if m.cmd => {
@@ -444,7 +484,7 @@ fn on_editor_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         Key::Tab if !m.cmd && !m.alt => {
             if !m.shift {
-                s.cur_edit().insert("  ");
+                indent(s.cur_edit());
                 s.after_edit();
             }
             true
@@ -457,7 +497,7 @@ fn on_editor_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 let ls = e.text[..pos].rfind('\n').map_or(0, |i| i + 1);
                 let le = e.text[pos..].find('\n').map_or(e.text.len(), |i| pos + i);
                 let line = e.text[ls..le].to_string();
-                if let Some(l) = md::list_line(&line) {
+                if let Some(l) = md::item_at(&e.text, pos) {
                     let text_at = match &l.task {
                         Some(t) => t.end + line[t.end..].len() - line[t.end..].trim_start().len(),
                         None => l.after,
@@ -499,17 +539,17 @@ fn on_editor_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 
 /// Source highlighting for a table line: the pipes and the delimiter row in the marker colour,
 /// the header cells bold, and inline Markdown in each cell.
-pub fn hl_table(p: &Pal, ln: &str, part: md::TableLine, names: &md::Names) -> (Vec<Span>, Vec<(usize, usize, Color)>) {
+fn hl_table(p: &Pal, ln: &str, part: Line, names: &md::Names) -> (Vec<Span>, Vec<(usize, usize, Color)>) {
     let mut spans = Vec::new();
     let mut strikes = Vec::new();
-    if part == md::TableLine::Delim {
+    if part == Line::TableDelim {
         spans.push(Span { color: Some(p.mark), ..Span::new(0, ln.len()) });
         return (spans, strikes);
     }
     for i in md::table_pipes(ln) {
         spans.push(Span { color: Some(p.mark), weight: Some(400.0), ..Span::new(i, i + 1) });
     }
-    let base = if part == md::TableLine::Head { Base { weight: Some(600.0), color: Some(p.ink), italic: false, strike: false } } else { Base::default() };
+    let base = if part == Line::TableHead { Base { weight: Some(600.0), color: Some(p.ink), ..Base::default() } } else { Base::default() };
     for r in md::table_cells(ln) {
         hl_inline(p, ln, r, base, names, &mut spans, &mut strikes);
     }
@@ -517,26 +557,30 @@ pub fn hl_table(p: &Pal, ln: &str, part: md::TableLine, names: &md::Names) -> (V
 }
 
 /// Source highlighting for one line: spans and strikethrough ranges, as the design's `hlLine`.
-pub fn hl_line(p: &Pal, ln: &str, names: &md::Names) -> (Vec<Span>, Vec<(usize, usize, Color)>) {
+pub fn hl_line(p: &Pal, ln: &str, kind: Line, names: &md::Names) -> (Vec<Span>, Vec<(usize, usize, Color)>) {
+    if matches!(kind, Line::TableHead | Line::TableDelim | Line::TableRow) {
+        return hl_table(p, ln, kind, names);
+    }
     let mut spans = Vec::new();
     let mut strikes = Vec::new();
     let mk = |a: usize, b: usize| Span { color: Some(p.mark), weight: Some(400.0), ..Span::new(a, b) };
-    if let Some((_, start)) = md::heading_line(ln) {
+    if let Some((_, r)) = md::heading_line(ln).filter(|_| kind == Line::Heading) {
+        let start = r.start;
         spans.push(Span { color: Some(p.acc.alpha(0.6)), ..Span::new(0, start) });
-        let base = Base { weight: Some(600.0), color: Some(p.ink), italic: false, strike: false };
+        let base = Base { weight: Some(600.0), color: Some(p.ink), ..Base::default() };
         hl_inline(p, ln, start..ln.len(), base, names, &mut spans, &mut strikes);
         return (spans, strikes);
     }
-    if md::is_hr(ln) {
+    if kind == Line::Rule {
         spans.push(mk(0, ln.len()));
         return (spans, strikes);
     }
-    if let Some(q) = md::quote_prefix(ln) {
+    if let Some(q) = md::quote_prefix(ln).filter(|_| kind == Line::Quote) {
         spans.push(Span { color: Some(p.acc), ..Span::new(0, q) });
-        hl_inline(p, ln, q..ln.len(), Base { weight: None, color: Some(p.ink2), italic: true, strike: false }, names, &mut spans, &mut strikes);
+        hl_inline(p, ln, q..ln.len(), Base { color: Some(p.ink2), italic: true, ..Base::default() }, names, &mut spans, &mut strikes);
         return (spans, strikes);
     }
-    if let Some(l) = md::list_line(ln) {
+    if let Some(l) = md::list_line(ln).filter(|_| kind == Line::Item) {
         spans.push(Span { color: Some(p.acc), ..Span::new(l.marker.start, l.after) });
         let mut base = Base::default();
         let from = match &l.task {
@@ -544,7 +588,7 @@ pub fn hl_line(p: &Pal, ln: &str, names: &md::Names) -> (Vec<Span>, Vec<(usize, 
                 // The design's box match takes exactly one whitespace character after `]`.
                 spans.push(Span { color: Some(if l.done { p.mute } else { p.acc }), ..Span::new(t.start, t.end) });
                 if l.done {
-                    base = Base { weight: None, color: Some(p.mute), italic: false, strike: true };
+                    base = Base { color: Some(p.mute), strike: true, ..Base::default() };
                 }
                 t.end
             }
@@ -563,96 +607,101 @@ struct Base {
     color: Option<Color>,
     italic: bool,
     strike: bool,
+    /// Inside the text of a link, which keeps its colour.
+    link: bool,
 }
 
 /// Inline highlighting for the bytes `range` of a line.
-fn hl_inline(p: &Pal, ln: &str, range: std::ops::Range<usize>, base: Base, names: &md::Names, spans: &mut Vec<Span>, strikes: &mut Vec<(usize, usize, Color)>) {
-    let from = range.start;
-    let s = &ln[range];
-    let plain = |a: usize, b: usize, spans: &mut Vec<Span>, strikes: &mut Vec<(usize, usize, Color)>| {
-        if a >= b {
+fn hl_inline(p: &Pal, ln: &str, range: Range<usize>, base: Base, names: &md::Names, spans: &mut Vec<Span>, strikes: &mut Vec<(usize, usize, Color)>) {
+    let s = &ln[range.clone()];
+    Marks { p, s, from: range.start, names, spans, strikes }.tokens(0..s.len(), &md::inline_tokens(s), base);
+}
+
+/// Styles the inline marks of the text `s`, which starts at byte `from` of its line.
+struct Marks<'a> {
+    p: &'a Pal,
+    s: &'a str,
+    from: usize,
+    names: &'a md::Names,
+    spans: &'a mut Vec<Span>,
+    strikes: &'a mut Vec<(usize, usize, Color)>,
+}
+
+impl Marks<'_> {
+    fn text(&mut self, r: Range<usize>, base: Base, sp: Span) {
+        if r.is_empty() {
             return;
         }
-        spans.push(Span { weight: base.weight, color: base.color, italic: base.italic, ..Span::new(from + a, from + b) });
+        let (a, b) = (self.from + r.start, self.from + r.end);
+        self.spans.push(Span { weight: base.weight, color: sp.color.or(base.color), italic: base.italic, bg: sp.bg, underline: sp.underline, ..Span::new(a, b) });
         if base.strike {
-            strikes.push((from + a, from + b, p.mark));
+            self.strikes.push((a, b, self.p.mark));
         }
-    };
-    let styled = |a: usize, b: usize, sp: Span, spans: &mut Vec<Span>, strikes: &mut Vec<(usize, usize, Color)>| {
-        if a >= b {
-            return;
-        }
-        let mut x = Span { start: (from + a) as u32, end: (from + b) as u32, ..sp };
-        if x.weight.is_none() {
-            x.weight = base.weight;
-        }
-        if x.color.is_none() {
-            x.color = base.color;
-        }
-        x.italic = x.italic || base.italic;
-        spans.push(x);
-        if base.strike {
-            strikes.push((from + a, from + b, p.mark));
-        }
-    };
-    let mk = |a: usize, b: usize, spans: &mut Vec<Span>| {
-        if a < b {
-            spans.push(Span { color: Some(p.mark), weight: Some(400.0), ..Span::new(from + a, from + b) });
-        }
-    };
-    let mut last = 0;
-    for (t, r) in md::inline_tokens(s) {
-        plain(last, r.start, spans, strikes);
-        let (a, b) = (r.start, r.end);
-        match t {
-            Tok::Code => {
-                mk(a, a + 1, spans);
-                styled(a + 1, b - 1, Span { bg: Some(p.code), color: Some(p.ink2), ..Span::default() }, spans, strikes);
-                mk(b - 1, b, spans);
-            }
-            Tok::Wiki => {
-                let inner = &s[a + 2..b - 2];
-                let image = md::is_image(&md::link_target(inner));
-                let ok = names.resolve(&md::link_target(inner)).is_some();
-                mk(a, a + 2, spans);
-                // An image embed is no note link: it gets the second ink and no underline.
-                let sp = if image {
-                    Span { color: Some(p.ink2), ..Span::default() }
-                } else {
-                    Span { color: Some(if ok { p.acc } else { p.mute }), underline: Some(if ok { p.link_line } else { p.mark }), ..Span::default() }
-                };
-                styled(a + 2, b - 2, sp, spans, strikes);
-                mk(b - 2, b, spans);
-            }
-            Tok::Bold => {
-                mk(a, a + 2, spans);
-                styled(a + 2, b - 2, Span { weight: Some(600.0), color: Some(p.ink), ..Span::default() }, spans, strikes);
-                mk(b - 2, b, spans);
-            }
-            Tok::Italic => {
-                mk(a, a + 1, spans);
-                styled(a + 1, b - 1, Span { italic: true, ..Span::default() }, spans, strikes);
-                mk(b - 1, b, spans);
-            }
-            Tok::Strike => {
-                mk(a, a + 2, spans);
-                styled(a + 2, b - 2, Span { color: Some(p.mute), ..Span::default() }, spans, strikes);
-                strikes.push((from + a + 2, from + b - 2, p.mute));
-                mk(b - 2, b, spans);
-            }
-            Tok::Link => {
-                let j = s[a..b].find("](").map_or(b, |j| a + j);
-                mk(a, a + 1, spans);
-                styled(a + 1, j, Span { color: Some(p.acc), ..Span::default() }, spans, strikes);
-                mk(j, b, spans);
-            }
-            Tok::Tag => {
-                styled(a, b, Span { color: Some(p.acc), bg: Some(p.soft), ..Span::default() }, spans, strikes);
-            }
-        }
-        last = b;
     }
-    plain(last, s.len(), spans, strikes);
+
+    fn mark(&mut self, r: Range<usize>) {
+        if !r.is_empty() {
+            self.spans.push(Span { color: Some(self.p.mark), weight: Some(400.0), ..Span::new(self.from + r.start, self.from + r.end) });
+        }
+    }
+
+    /// The bytes `r` of the text, which hold these tokens.
+    fn tokens(&mut self, r: Range<usize>, mut tokens: &[Token], base: Base) {
+        let p = self.p;
+        let mut last = r.start;
+        while let Some(t) = tokens.first() {
+            self.text(last..t.range.start, base, Span::default());
+            last = t.range.end;
+            let own;
+            (own, tokens) = tokens[1..].split_at(md::inside(tokens));
+            let (all, inner) = (t.range.clone(), t.inner.clone());
+            match t.kind {
+                Tok::Escape => self.text(all, base, Span::default()),
+                Tok::Tag => self.text(all, base, Span { color: Some(p.acc), bg: Some(p.soft), ..Span::default() }),
+                Tok::Code => {
+                    self.mark(all.start..inner.start);
+                    self.text(inner.clone(), base, Span { bg: Some(p.code), color: Some(p.ink2), ..Span::default() });
+                    self.mark(inner.end..all.end);
+                }
+                Tok::Wiki => {
+                    let ok = self.names.resolve(&t.url).is_some();
+                    self.mark(all.start..all.start + 2);
+                    // A link to an image file is no note link: it gets the second ink and no underline.
+                    let sp = if md::is_image(&t.url) {
+                        Span { color: Some(p.ink2), ..Span::default() }
+                    } else {
+                        Span { color: Some(if ok { p.acc } else { p.mute }), underline: Some(if ok { p.link_line } else { p.mark }), ..Span::default() }
+                    };
+                    self.text(all.start + 2..all.end - 2, base, sp);
+                    self.mark(all.end - 2..all.end);
+                }
+                Tok::Image if self.s[..all.end].ends_with("]]") => {
+                    self.text(all.start..all.start + 1, base, Span::default());
+                    self.mark(all.start + 1..all.start + 3);
+                    self.text(all.start + 3..all.end - 2, base, Span { color: Some(p.ink2), ..Span::default() });
+                    self.mark(all.end - 2..all.end);
+                }
+                Tok::Bold | Tok::Italic | Tok::Strike | Tok::Link | Tok::Image => {
+                    let own_base = match t.kind {
+                        Tok::Bold => Base { weight: Some(600.0), color: if base.link { base.color } else { Some(p.ink) }, ..base },
+                        Tok::Italic => Base { italic: true, ..base },
+                        Tok::Strike => Base { color: Some(p.mute), ..base },
+                        _ => Base { color: Some(p.acc), link: true, ..base },
+                    };
+                    // The `!` of an image stays plain.
+                    let start = all.start + usize::from(t.kind == Tok::Image);
+                    self.text(all.start..start, base, Span::default());
+                    self.mark(start..inner.start);
+                    self.tokens(inner.clone(), own, own_base);
+                    if t.kind == Tok::Strike {
+                        self.strikes.push((self.from + inner.start, self.from + inner.end, p.mute));
+                    }
+                    self.mark(inner.end..all.end);
+                }
+            }
+        }
+        self.text(last..r.end, base, Span::default());
+    }
 }
 
 fn focus_hint(v: V) -> El {

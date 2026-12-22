@@ -10,6 +10,8 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use crate::sync::app::Job;
+
 /// The dictation that this system has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -32,6 +34,8 @@ impl Kind {
 pub struct Dictation {
     /// `None` hides the button.
     pub kind: Option<Kind>,
+    /// The check for Omarchy's dictation, while it runs.
+    check: Option<Job<Kind>>,
     /// When macOS dictation starts. See `App::dictate`.
     pub start_at: Option<Instant>,
     /// The message of a failed start, for the notice line.
@@ -45,8 +49,25 @@ pub struct Dictation {
 pub const MAC_DELAY: Duration = Duration::from_millis(100);
 
 impl Dictation {
+    /// macOS always has dictation. Tests find none, so they never start a recording.
     pub fn new() -> Self {
-        Dictation { kind: detect(), ..Default::default() }
+        Dictation { kind: (cfg!(target_os = "macos") && !cfg!(test)).then_some(Kind::Mac), ..Default::default() }
+    }
+
+    /// Looks for Omarchy's dictation. The check runs a program, which can take long, so it runs on
+    /// a thread and the window does not wait for it.
+    pub fn look(&mut self, waker: rune::Waker) {
+        if cfg!(target_os = "linux") && !cfg!(test) {
+            self.check = Some(Job::spawn(Some(waker), || if omarchy_ready() { Ok(Kind::Omarchy) } else { Err(String::new()) }));
+        }
+    }
+
+    /// Takes the result of `look`. True when the button appears.
+    pub fn found(&mut self) -> bool {
+        let Some(r) = self.check.as_ref().and_then(|j| j.take()) else { return false };
+        self.check = None;
+        self.kind = r.ok();
+        self.kind.is_some()
     }
 
     /// Starts the system's dictation. On Omarchy, a second run stops it.
@@ -75,19 +96,6 @@ impl Dictation {
         if let Ok(mut e) = self.error.lock() {
             *e = Some(msg);
         }
-    }
-}
-
-/// Finds the system's dictation. Tests find none, so they never start a recording.
-fn detect() -> Option<Kind> {
-    if cfg!(test) {
-        None
-    } else if cfg!(target_os = "macos") {
-        Some(Kind::Mac)
-    } else if cfg!(target_os = "linux") && omarchy_ready() {
-        Some(Kind::Omarchy)
-    } else {
-        None
     }
 }
 
@@ -178,7 +186,20 @@ fn mac_start() -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::valid_backend;
+    use super::*;
+
+    #[test]
+    fn the_button_appears_when_the_check_is_done() {
+        let (done, wait) = std::sync::mpsc::channel();
+        let mut d = Dictation { check: Some(Job::spawn(None, move || wait.recv().map_err(|e| e.to_string()))), ..Default::default() };
+        assert!(!d.found());
+        assert_eq!(d.kind, None);
+        done.send(Kind::Omarchy).unwrap();
+        while !d.found() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(d.kind, Some(Kind::Omarchy));
+    }
 
     #[test]
     fn backend_names() {

@@ -5,7 +5,7 @@ use rune::{Color, El, Family, Link, Span, TextStyle, Tx, col, el, icon, rich, ro
 use super::V;
 use super::widgets::{CHECK, label};
 use crate::app::App;
-use crate::md::{self, Block, Tok};
+use crate::md::{self, Block, Tok, Token};
 use crate::theme::{self, Pal};
 
 struct Look {
@@ -37,98 +37,93 @@ struct Rich {
     spans: Vec<Span>,
     strikes: Vec<(usize, usize, Option<Color>)>,
     links: Vec<(std::ops::Range<usize>, String)>,
+    /// The space of the source that does not break (see `md::pretty`).
+    join: Option<usize>,
 }
 
 #[derive(Clone, Copy, Default)]
 struct Ctx {
     bold: bool,
     italic: bool,
+    color: Option<Color>,
 }
 
 impl Rich {
-    fn push(&mut self, s: &str, cx: Ctx, color: Option<Color>) {
+    fn push(&mut self, s: &str, cx: Ctx) {
         let a = self.text.len();
         self.text.push_str(s);
         let b = self.text.len();
-        if a < b && (cx.bold || cx.italic || color.is_some()) {
-            self.spans.push(Span { weight: cx.bold.then_some(600.0), italic: cx.italic, color, ..Span::new(a, b) });
+        if a < b && (cx.bold || cx.italic || cx.color.is_some()) {
+            self.spans.push(Span { weight: cx.bold.then_some(600.0), italic: cx.italic, color: cx.color, ..Span::new(a, b) });
         }
     }
 
+    /// The bytes `r` of the source as they are.
+    fn plain(&mut self, s: &str, r: std::ops::Range<usize>, cx: Ctx) {
+        match self.join.filter(|i| r.contains(i)) {
+            Some(i) => self.push(&format!("{}\u{a0}{}", &s[r.start..i], &s[i + 1..r.end]), cx),
+            None => self.push(&s[r], cx),
+        }
+    }
+
+    /// Makes the text from `a` a link, with a line under it.
+    fn link(&mut self, a: usize, line: Color, id: String) {
+        let b = self.text.len();
+        self.spans.push(Span { underline: Some(line), ..Span::new(a, b) });
+        self.links.push((a..b, id));
+    }
+
     /// The design's `inl()`: inline Markdown to styled runs.
-    fn inline(&mut self, s: &str, cx: Ctx, p: &Pal, look: &Look, names: &md::Names, base_color: Option<Color>) {
-        let mut last = 0;
-        for (t, r) in md::inline_tokens(s) {
-            // `![alt](src)` inside a sentence shows its alt text. Lines of images are blocks.
-            let image = t == Tok::Link && r.start > last && s[..r.start].ends_with('!');
-            let pre_end = if image { r.start - 1 } else { r.start };
-            if pre_end > last {
-                self.push(&s[last..pre_end], cx, base_color);
-            }
-            let tok = &s[r.clone()];
-            match t {
+    fn inline(&mut self, s: &str, cx: Ctx, p: &Pal, look: &Look, names: &md::Names) {
+        self.tokens(s, 0..s.len(), &md::inline_tokens(s), cx, p, look, names);
+    }
+
+    /// The bytes `r` of the source, which hold these tokens.
+    fn tokens(&mut self, s: &str, r: std::ops::Range<usize>, mut tokens: &[Token], cx: Ctx, p: &Pal, look: &Look, names: &md::Names) {
+        let mut last = r.start;
+        while let Some(t) = tokens.first() {
+            self.plain(s, last..t.range.start, cx);
+            last = t.range.end;
+            let own;
+            (own, tokens) = tokens[1..].split_at(md::inside(tokens));
+            let inner = t.inner.clone();
+            let a = self.text.len();
+            match t.kind {
+                Tok::Escape => self.plain(s, inner, cx),
                 Tok::Code => {
                     // `padding: .12em .38em` at .8em: the background grows by the vertical
                     // padding, and spaces sized to the rest of the horizontal padding take room.
                     let size = look.size * 0.8;
-                    self.chip(&tok[1..tok.len() - 1], size, look.mono_w, 0.12 * size, 0.38 * size, base_color, p.code);
+                    self.chip(&s[inner].replace('\n', " "), size, look.mono_w, 0.12 * size, 0.38 * size, cx.color, p.code);
                 }
                 Tok::Wiki => {
-                    let inner = &tok[2..tok.len() - 2];
-                    let mut parts = inner.splitn(2, '|');
-                    let target = parts.next().unwrap_or("").replace('\u{a0}', " ");
-                    let alias = parts.next();
-                    let shown = alias.unwrap_or(&target).trim().to_string();
-                    let ok = names.resolve(&target).is_some();
-                    let a = self.text.len();
-                    self.text.push_str(&shown);
-                    let b = self.text.len();
-                    self.spans.push(Span {
-                        weight: cx.bold.then_some(600.0),
-                        italic: cx.italic,
-                        color: Some(if ok { p.acc } else { p.mute }),
-                        underline: Some(if ok { p.link_line } else { p.mark }),
-                        ..Span::new(a, b)
-                    });
-                    self.links.push((a..b, format!("wiki:{}", target.trim())));
+                    let ok = names.resolve(&t.url).is_some();
+                    self.plain(s, inner, Ctx { color: Some(if ok { p.acc } else { p.mute }), ..cx });
+                    self.link(a, if ok { p.link_line } else { p.mark }, format!("wiki:{}", t.url));
                 }
-                Tok::Bold => self.inline(&tok[2..tok.len() - 2], Ctx { bold: true, ..cx }, p, look, names, base_color),
-                Tok::Italic => self.inline(&tok[1..tok.len() - 1], Ctx { italic: true, ..cx }, p, look, names, base_color),
+                Tok::Bold => self.tokens(s, inner, own, Ctx { bold: true, ..cx }, p, look, names),
+                Tok::Italic => self.tokens(s, inner, own, Ctx { italic: true, ..cx }, p, look, names),
                 Tok::Strike => {
-                    let a = self.text.len();
-                    self.push(&tok[2..tok.len() - 2], cx, Some(p.mute));
-                    let b = self.text.len();
-                    self.strikes.push((a, b, Some(p.mute)));
+                    self.tokens(s, inner, own, Ctx { color: Some(p.mute), ..cx }, p, look, names);
+                    self.strikes.push((a, self.text.len(), Some(p.mute)));
                 }
-                Tok::Link if image => {
-                    let j = tok.find("](").unwrap_or(tok.len());
-                    let a = self.text.len();
-                    self.text.push_str(if j > 1 { &tok[1..j] } else { "image" });
-                    let b = self.text.len();
-                    self.spans.push(Span { color: Some(p.mute), italic: true, ..Span::new(a, b) });
+                // An image inside a sentence shows its alt text. Lines of images are blocks.
+                Tok::Image => {
+                    let cx = Ctx { italic: true, color: cx.color.or(Some(p.mute)), ..cx };
+                    if inner.is_empty() { self.push("image", cx) } else { self.tokens(s, inner, own, cx, p, look, names) }
                 }
                 Tok::Link => {
-                    let j = tok.find("](").unwrap_or(tok.len());
-                    let url = tok[j + 2..tok.len() - 1].to_string();
-                    let a = self.text.len();
-                    self.text.push_str(&tok[1..j]);
-                    let b = self.text.len();
-                    self.spans.push(Span { color: Some(p.acc), underline: Some(p.acc), weight: cx.bold.then_some(600.0), italic: cx.italic, ..Span::new(a, b) });
-                    self.links.push((a..b, format!("url:{url}")));
+                    self.tokens(s, inner, own, Ctx { color: Some(p.acc), ..cx }, p, look, names);
+                    self.link(a, p.acc, format!("url:{}", t.url));
                 }
                 Tok::Tag => {
                     let size = look.size * 0.72;
-                    let a = self.text.len();
-                    self.chip(tok, size, look.mono_w, 0.18 * size, 0.45 * size, Some(p.acc), p.soft);
-                    let b = self.text.len();
-                    self.links.push((a..b, format!("tag:{}", &tok[1..])));
+                    self.chip(&s[inner], size, look.mono_w, 0.18 * size, 0.45 * size, Some(p.acc), p.soft);
+                    self.links.push((a..self.text.len(), format!("tag:{}", t.url)));
                 }
             }
-            last = r.end;
         }
-        if last < s.len() {
-            self.push(&s[last..], cx, base_color);
-        }
+        self.plain(s, last..r.end, cx);
     }
 
     /// A run with a padded background, as CSS draws inline code and tags.
@@ -179,7 +174,6 @@ fn on_link(s: &mut App, id: &str, tx: &mut Tx) {
 }
 
 pub fn preview(v: V) -> El {
-    let p = v.p;
     let s = v.s;
     let set = s.settings();
     let serif = set.preview_font == "serif";
@@ -194,27 +188,69 @@ pub fn preview(v: V) -> El {
         asc: if serif { 0.735 } else { 0.97 },
         desc: if serif { 0.265 } else { 0.25 },
     };
-    let em = size;
-    let names = &s.names;
-    let doc = s.active_text();
-    let blocks = md::blocks(doc);
-    // Collapsed top margin left after the breadcrumb's 30 px bottom margin.
-    let mut prev_mb: f32 = if v.focus() { 0.0 } else { 30.0 };
-    let mut first = true;
-    let mut out = col().key("preview").w_full();
-    for b in blocks {
-        let (mt, mb, el_) = block(v, &look, names, b);
-        let gap = if first { (mt - prev_mb).max(0.0) } else { mt.max(prev_mb) };
-        first = false;
-        out = out.child(el_.mt(gap));
-        prev_mb = mb;
+    let blocks = md::blocks(s.active_text());
+    // The space above each block. CSS collapses the margins of two blocks into the larger one.
+    // The first margin is what is left after the breadcrumb's 30 px bottom margin.
+    let mut above: f32 = if v.focus() { 0.0 } else { 30.0 };
+    let mut gaps = Vec::with_capacity(blocks.len());
+    for (i, b) in blocks.iter().enumerate() {
+        let (mt, mb) = margins(&look, b);
+        gaps.push(if i == 0 { (mt - above).max(0.0) } else { mt.max(above) });
+        above = mb;
     }
-    let _ = (em, p);
+    // The address of the palette stands for its colours, because a palette never changes.
+    let same = (std::ptr::from_ref(v.p) as usize, serif, set.size, &set.font, s.names_gen);
+    let mut out = col().key("preview").w_full();
+    let mut from = 0;
+    // An image can load or change at any time, so each frame builds it.
+    let image = |b: &Block| matches!(b, Block::Image { .. });
+    for (n, part) in blocks.chunk_by(|a, b| !image(a) && !image(b)).flat_map(|c| c.chunks(PART)).enumerate() {
+        let gaps = &gaps[from..from + part.len()];
+        from += part.len();
+        let build = || col().w_full().children(part.iter().zip(gaps).map(|(b, gap)| block(v, &look, &s.names, b.clone()).mt(*gap)));
+        // The blocks and the look give all gaps but the first.
+        out = out.child(if image(&part[0]) { build() } else { rune::memo(format!("pv-part-{n}"), (part, gaps[0].to_bits(), &same), build) });
+    }
     out
 }
 
-/// One block with its CSS top and bottom margins (collapsed by the caller).
-fn block(v: V, look: &Look, names: &md::Names, b: Block) -> (f32, f32, El) {
+/// Blocks in one cached part of the preview, at most.
+const PART: usize = 32;
+
+/// The CSS top and bottom margins of a block.
+fn margins(look: &Look, b: &Block) -> (f32, f32) {
+    let em = look.size;
+    match b {
+        Block::Image { .. } => (em * 0.4, em * 0.95),
+        Block::Pre { .. } | Block::Table { .. } => (em * 1.2, em * 1.3),
+        Block::Heading { level, .. } => {
+            let size = em * heading_size(*level);
+            match level {
+                1 => (0.0, size * 0.7),
+                2 => (size * 1.7, size * 0.55),
+                _ => (size * 1.5, size * 0.45),
+            }
+        }
+        Block::Rule => (em * 2.2, em * 2.2),
+        Block::Quote { .. } => (em * 1.3, em * 1.3),
+        Block::List { .. } => (em * 0.25, em),
+        Block::Para { .. } => (0.0, em * 0.95),
+    }
+}
+
+/// The font size of a heading, in em.
+fn heading_size(level: usize) -> f32 {
+    match level {
+        1 => 1.72,
+        2 => 1.3,
+        _ => 1.08,
+    }
+}
+
+/// One block, without its margins.
+fn block(v: V, look: &Look, names: &md::Names, b: Block) -> El {
+    #[cfg(test)]
+    crate::speed_tests::ran("preview_block");
     let p = v.p;
     let em = look.size;
     let body = look.body();
@@ -224,46 +260,43 @@ fn block(v: V, look: &Look, names: &md::Names, b: Block) -> (f32, f32, El) {
             for (i, img) in images.iter().enumerate() {
                 c = c.child(picture(v, img, look).key(format!("img-{i}")));
             }
-            (em * 0.4, em * 0.95, c)
+            c
         }
         Block::Pre { line, text: t } => {
             let style = TextStyle::new((em * 0.74).round(), 400.0).family(look.mono).lh((em * 0.74).round() * 1.65);
-            let e = el()
+            el()
                 .key(format!("pv-{line}"))
                 .w_full()
                 .radius(8.0)
                 .fill(p.code)
                 .scroll_x()
-                .child(el().py(14.0).px(18.0).child(text(if t.is_empty() { " ".into() } else { t }).font(style).color(p.ink2)));
-            (em * 1.2, em * 1.3, e)
+                .child(el().py(14.0).px(18.0).child(text(if t.is_empty() { " ".into() } else { t }).font(style).color(p.ink2)))
         }
         Block::Heading { line, level, index, text: t } => {
-            let (k, lh, w, mt, mb, track) = match level {
-                1 => (1.72, 1.15, if look.serif { 500.0 } else { 600.0 }, 0.0, 0.7, -0.012),
-                2 => (1.3, 1.25, 600.0, 1.7, 0.55, 0.0),
-                _ => (1.08, 1.3, 600.0, 1.5, 0.45, 0.0),
+            let (lh, w, track) = match level {
+                1 => (1.15, if look.serif { 500.0 } else { 600.0 }, -0.012),
+                2 => (1.25, 600.0, 0.0),
+                _ => (1.3, 600.0, 0.0),
             };
-            let size = em * k;
+            let size = em * heading_size(level);
             let style = TextStyle::new(size, w).family(look.family).lh(size * lh).tracking(size * track);
             let mut r = Rich::default();
-            r.inline(&t, Ctx::default(), p, look, names, None);
-            let e = r.el(style, p.ink).key(format!("pv-{line}")).w_full().role("heading").level(level as u32).label(t.clone());
+            r.inline(&t, Ctx::default(), p, look, names);
             let _ = index;
-            (size * mt, size * mb, e)
+            r.el(style, p.ink).key(format!("pv-{line}")).w_full().role("heading").level(level as u32).label(md::plain(&t))
         }
-        Block::Rule => (em * 2.2, em * 2.2, el().h(1.0).w_full().fill(p.line)),
+        Block::Rule => el().h(1.0).w_full().fill(p.line),
         Block::Quote { line, text: t } => {
-            let mut r = Rich::default();
-            r.inline(&md::pretty(&t), Ctx { italic: true, bold: false }, p, look, names, None);
-            let e = el()
+            let mut r = Rich { join: md::last_space(&t), ..Rich::default() };
+            r.inline(&t, Ctx { italic: true, ..Ctx::default() }, p, look, names);
+            el()
                 .key(format!("pv-{line}"))
                 .w_full()
                 .pt(em * 0.1)
                 .pb(em * 0.1)
                 .pl(em * 1.1 + 2.0)
                 .border_sides([0.0, 0.0, 0.0, 2.0], p.mark)
-                .child(r.el(body.italic(), p.ink2).w_full());
-            (em * 1.3, em * 1.3, e)
+                .child(r.el(body.italic(), p.ink2).w_full())
         }
         Block::List { line, items } => {
             let mut c = col().key(format!("pv-{line}")).w_full().role("list");
@@ -276,14 +309,13 @@ fn block(v: V, look: &Look, names: &md::Names, b: Block) -> (f32, f32, El) {
             for it in &items {
                 let numbered = !it.task && it.marker.starts_with(|c: char| c.is_ascii_digit());
                 let w = if numbered { it.marker.len() as f32 * look.mono_w * ns } else { 0.0 };
-                let column = columns.entry(it.indent / 2).or_insert(em);
+                let column = columns.entry(it.level).or_insert(em);
                 *column = column.max(w);
             }
             for (i, it) in items.into_iter().enumerate() {
-                let column = columns[&(it.indent / 2)];
-                let mut r = Rich::default();
-                let base_color = if it.done { Some(p.mute) } else { None };
-                r.inline(&md::pretty(&it.text), Ctx::default(), p, look, names, base_color);
+                let column = columns[&it.level];
+                let mut r = Rich { join: md::last_space(&it.text), ..Rich::default() };
+                r.inline(&it.text, Ctx { color: it.done.then_some(p.mute), ..Ctx::default() }, p, look, names);
                 let n = r.text.len();
                 let mut te = r.el(body, p.ink).grow(1.0).shrink().min_w(0.0);
                 if it.done {
@@ -321,41 +353,43 @@ fn block(v: V, look: &Look, names: &md::Names, b: Block) -> (f32, f32, El) {
                     .key(format!("li-{}", it.line))
                     .w_full()
                     .gap(em * 0.65)
-                    .ml((it.indent / 2) as f32 * 1.5 * em)
+                    .ml(it.level as f32 * 1.5 * em)
                     .mt(if i == 0 { 0.0 } else { gap })
                     .child(marker)
                     .child(te);
                 c = c.child(li);
             }
-            (gap, em, c)
+            c
         }
-        Block::Table { line, align, head, rows } => (em * 1.2, em * 1.3, table(v, look, names, line, &align, &head, &rows)),
-        Block::Para { line, text: t } if is_tag_line(&t) => (0.0, em * 0.95, tag_line(v, look, line, &t)),
+        Block::Table { line, align, head, rows } => table(v, look, names, line, &align, &head, &rows),
+        Block::Para { line, text: t } if is_tag_line(&t) => tag_line(v, look, line, &t),
         Block::Para { line, text: t } => {
-            let mut r = Rich::default();
-            r.inline(&md::pretty(&t), Ctx::default(), p, look, names, None);
-            (0.0, em * 0.95, r.el(body, p.ink).key(format!("pv-{line}")).w_full())
+            let mut r = Rich { join: md::last_space(&t), ..Rich::default() };
+            r.inline(&t, Ctx::default(), p, look, names);
+            r.el(body, p.ink).key(format!("pv-{line}")).w_full()
         }
     }
 }
 
-/// A browser's automatic table layout: each column at its widest content when all of it fits,
-/// between its narrowest and widest when only the narrowest fits, and at its narrowest otherwise.
-fn auto_layout(natural: &[f32], fit: &[f32], avail: f32) -> Vec<f32> {
-    let (widest, narrowest): (f32, f32) = (natural.iter().sum(), fit.iter().sum());
-    if widest <= avail {
-        return natural.to_vec();
+/// The widths of a table's columns: the widest content of each one when all of it fits.
+/// Otherwise the widest columns give up room first, so a short value, such as a date, stays on
+/// one line. A column is never narrower than its longest word.
+fn column_widths(natural: &[f32], fit: &[f32], avail: f32) -> Vec<f32> {
+    let at = |cap: f32| -> Vec<f32> { natural.iter().zip(fit).map(|(n, f)| n.min(cap).max(*f)).collect() };
+    let fits = |cap: f32| at(cap).iter().sum::<f32>() <= avail;
+    let (mut low, mut high) = (0.0, natural.iter().copied().fold(0.0, f32::max));
+    if fits(high) {
+        return at(high);
     }
-    if narrowest >= avail || widest <= narrowest {
-        return fit.to_vec();
+    for _ in 0..24 {
+        let cap = (low + high) / 2.0;
+        if fits(cap) { low = cap } else { high = cap }
     }
-    let k = (avail - narrowest) / (widest - narrowest);
-    natural.iter().zip(fit).map(|(w, f)| f + (w - f).max(0.0) * k).collect()
+    at(low)
 }
 
 /// A table: a rule under the header and between the rows, and no lines between the columns.
-/// The columns share the text width as a browser shares it, and a table that is too wide
-/// scrolls sideways.
+/// A table whose words are wider than the text scrolls sideways.
 fn table(v: V, look: &Look, names: &md::Names, line: usize, align: &[md::Align], head: &[String], rows: &[Vec<String>]) -> El {
     let p = v.p;
     let em = look.size;
@@ -369,7 +403,7 @@ fn table(v: V, look: &Look, names: &md::Names, line: usize, align: &[md::Align],
     let pr = |j: usize| if j + 1 == n { 0.0 } else { pad_x };
     let cell = |t: &str| {
         let mut r = Rich::default();
-        r.inline(t, Ctx::default(), p, look, names, None);
+        r.inline(t, Ctx::default(), p, look, names);
         r
     };
     let head: Vec<Rich> = head.iter().map(|t| cell(t)).collect();
@@ -388,7 +422,7 @@ fn table(v: V, look: &Look, names: &md::Names, line: usize, align: &[md::Align],
     // The text width from the last layout. Before the first layout, the readable width.
     let key = format!("pv-{line}");
     let avail = rune::memo::layout_with(&key, |r| r[2].floor()).unwrap_or(em * 0.6 * 72.0);
-    let widths = auto_layout(&natural, &fit, avail);
+    let widths = column_widths(&natural, &fit, avail);
     let row_el = |key: String, cells: Vec<Rich>, style: TextStyle, color: Color, role: &'static str| {
         let mut r = row().key(key).role("row");
         for (j, c) in cells.into_iter().enumerate() {
@@ -439,12 +473,12 @@ fn picture(v: V, img: &md::Img, look: &Look) -> El {
     };
     let alt = if img.alt.is_empty() { "Image".to_string() } else { img.alt.clone() };
     match handle {
-        Some(Ok(i)) if i.error().is_some() => note(format!("Could not show {}: {}", img.src, i.error().map_or("", |e| e.0.as_str()))),
+        Some(Ok(i)) if i.image.error().is_some() => note(format!("Could not show {}. The file is damaged, or Quire cannot draw this type of image.", img.src)),
         Some(Ok(i)) => {
             // A pending image paints when its pixels arrive. Its own width caps the picture.
-            let mut pic = el().pixels(i.pixels()).w_full().radius(6.0).clip_rounded(6.0).role("img").label(alt.clone()).help(alt);
-            if let Some([w, _]) = i.size() {
-                pic = pic.max_w(w as f32);
+            let mut pic = el().pixels(i.image.pixels()).w_full().radius(6.0).clip_rounded(6.0).role("img").label(alt.clone()).help(alt);
+            if let Some(w) = i.width() {
+                pic = pic.max_w(w);
             }
             row().w_full().child(pic)
         }
@@ -456,7 +490,7 @@ fn picture(v: V, img: &md::Img, look: &Look) -> El {
 /// A paragraph of nothing but `#tags`.
 fn is_tag_line(t: &str) -> bool {
     let words: Vec<&str> = t.split_whitespace().collect();
-    !words.is_empty() && words.iter().all(|w| md::inline_tokens(w).first().is_some_and(|(k, r)| *k == Tok::Tag && r.start == 0 && r.end == w.len()))
+    !words.is_empty() && words.iter().all(|w| md::inline_tokens(w).first().is_some_and(|t| t.kind == Tok::Tag && t.range == (0..w.len())))
 }
 
 /// Tags drawn as chips with CSS's exact padding, on the paragraph's baseline.
@@ -498,11 +532,28 @@ fn tag_line(v: V, look: &Look, line: usize, t: &str) -> El {
 mod tests {
     use super::*;
 
+    /// `ColumnWidthsTest` on Android has the same cases.
+    #[test]
+    fn only_the_long_columns_of_a_table_wrap() {
+        let widths = |natural: &[f32], fit: &[f32], avail| column_widths(natural, fit, avail).iter().map(|w| w.round()).collect::<Vec<_>>();
+        // All of it fits.
+        assert_eq!(widths(&[100.0, 50.0], &[20.0, 20.0], 200.0), [100.0, 50.0]);
+        // A name wraps, and the size and the date beside it do not.
+        assert_eq!(widths(&[336.0, 113.0, 171.0], &[158.0, 78.0, 138.0], 607.0), [323.0, 113.0, 171.0]);
+        // Long columns share the room.
+        assert_eq!(widths(&[2000.0, 400.0, 90.0], &[60.0, 60.0, 40.0], 690.0), [300.0, 300.0, 90.0]);
+        // A long word takes room from the other columns.
+        assert_eq!(widths(&[400.0, 200.0, 200.0], &[350.0, 60.0, 60.0], 600.0), [350.0, 125.0, 125.0]);
+        // The words alone are too wide, so the table scrolls.
+        assert_eq!(widths(&[400.0, 300.0], &[380.0, 250.0], 600.0), [380.0, 250.0]);
+        assert!(widths(&[], &[], 600.0).is_empty());
+    }
+
     /// A line can break before a chip, but not between the padding and the text of the chip.
     #[test]
     fn the_padding_of_a_chip_stays_with_its_text() {
         let mut r = Rich::default();
-        r.push("and ", Ctx::default(), None);
+        r.push("and ", Ctx::default());
         r.chip("code", 15.0, 0.6, 1.8, 5.7, None, Color::BLACK);
         assert_eq!(r.text, "and \u{a0}\u{a0}code\u{a0}\u{a0}");
         // The padding and the text take the room that CSS gives them.

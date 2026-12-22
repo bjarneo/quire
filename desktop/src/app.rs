@@ -100,6 +100,9 @@ pub struct App {
     pub vault_menu: bool,
     pub renaming: Option<TextEdit>,
     pub creating: Option<TextEdit>,
+    /// Takes the last focus change of a field that a handler has just closed. The field itself
+    /// must not come back for it.
+    pub closed_field: TextEdit,
     /// The heading at the top of the preview, for the outline's dot.
     pub prev_head: usize,
     /// One editor per open note, so each keeps its caret and undo history.
@@ -116,6 +119,8 @@ pub struct App {
     pub dictation: crate::dictation::Dictation,
     pub writer: Writer,
     pub(crate) dirty: BTreeSet<String>,
+    /// The text that each unsaved note had before the edits, or None for a new note.
+    was: HashMap<String, Option<String>>,
     save_at: Option<f64>,
     state_at: Option<f64>,
     /// The app clock in seconds, from `poll` (virtual in headless runs).
@@ -124,6 +129,10 @@ pub struct App {
     pub counts: HashMap<PathBuf, usize>,
     /// Set by a view that wants the editor focused once it exists.
     pub want_editor_focus: bool,
+    /// The note on screen closed and the next one took its place, so that one starts at its top.
+    pub(crate) from_top: bool,
+    /// The note whose tab the strip last scrolled to.
+    tab_in_sight: Option<String>,
     /// The system appearance as the last view saw it, for commands run from keys.
     pub sys_dark: std::cell::Cell<bool>,
     /// The window height as the last view saw it.
@@ -131,13 +140,14 @@ pub struct App {
     pub mcp_copied_at: Option<Instant>,
     pub mcp_http: Option<crate::mcp::HttpServer>,
     pub mcp_http_error: Option<String>,
-    mcp_http_failed_port: Option<u16>,
+    /// The port that the server could not take, and when to try it again.
+    mcp_http_retry: Option<(u16, f64)>,
     /// The editor's caret as the last frame saw it: note, anchor, focus, text length.
     last_caret: Option<(String, usize, usize, usize)>,
     /// A key reached the editor since the last frame.
     pub key_moved: bool,
     pub(crate) waker: Option<rune::Waker>,
-    watcher: Option<crate::watch::Watcher>,
+    pub(crate) watcher: Option<crate::watch::Watcher>,
     /// Counts name lookups rebuilt, so cached lines redraw when a link's target appears.
     pub names_gen: u64,
     /// Set by the theme watcher when Omarchy switches themes.
@@ -167,8 +177,9 @@ pub struct Unlocked {
 }
 
 pub fn init() -> App {
+    let unreadable = store::keep_unreadable();
     let mut persist = store::load();
-    let writer = Writer::start(None);
+    let writer = Writer::start();
     seed_sample(&mut persist);
     let mut app = App {
         screen: Screen::Welcome,
@@ -191,6 +202,7 @@ pub fn init() -> App {
         vault_menu: false,
         renaming: None,
         creating: None,
+        closed_field: TextEdit::new(""),
         prev_head: 0,
         edits: HashMap::new(),
         fields: HashMap::new(),
@@ -202,17 +214,20 @@ pub fn init() -> App {
         dictation: crate::dictation::Dictation::new(),
         writer,
         dirty: BTreeSet::new(),
+        was: HashMap::new(),
         save_at: None,
         state_at: None,
         now: std::cell::Cell::new(0.0),
         counts: HashMap::new(),
         want_editor_focus: false,
+        from_top: false,
+        tab_in_sight: None,
         sys_dark: std::cell::Cell::new(false),
         view_h: std::cell::Cell::new(800.0),
         mcp_copied_at: None,
         mcp_http: None,
         mcp_http_error: None,
-        mcp_http_failed_port: None,
+        mcp_http_retry: None,
         last_caret: None,
         key_moved: false,
         waker: None,
@@ -232,6 +247,9 @@ pub fn init() -> App {
     };
     crate::theme::reload_omarchy();
     crate::update::clean_up();
+    if let Some(old) = unreadable {
+        app.notice = Some(format!("Quire could not read its settings, so it starts with new ones. The old file is {}.", store::tilde(&old)));
+    }
     if let Some(from) = app.persist.updated_from.take() {
         if from != crate::update::CURRENT {
             app.notice = Some(format!("Quire is updated to {}.", crate::update::CURRENT));
@@ -243,12 +261,17 @@ pub fn init() -> App {
         c.remove("prefix");
     }
     app.mode = if app.persist.mode == "preview" { Mode::Preview } else { Mode::Source };
-    let target = crate::cli::start_target();
+    let target = crate::cli::start_target().unwrap_or_else(|gone| {
+        eprintln!("quire: {} does not exist", gone.display());
+        app.notice = Some(format!("Quire could not find {}.", gone.display()));
+        None
+    });
     let note = target.as_ref().and_then(|t| t.1.clone());
     let start = target.map(|t| t.0).or_else(|| app.persist.last.clone());
     if let Some(p) = start {
-        if app.load_vault(&p).is_err() {
+        if let Err(e) = app.load_vault(&p) {
             app.screen = Screen::Welcome;
+            app.notice = Some(format!("Could not open {}: {e}", store::tilde(&p)));
         } else if let Some(n) = note.filter(|n| app.files().contains_key(n)) {
             if !app.tabs.contains(&n) {
                 app.tabs.push(n.clone());
@@ -263,12 +286,33 @@ pub fn init() -> App {
     app
 }
 
+/// Puts a note's new text in its editor as one undo step. The caret stays at the same words.
+pub(crate) fn put_text(e: &mut TextEdit, text: &str) {
+    if e.text == text {
+        return;
+    }
+    let same = |a: &mut dyn Iterator<Item = char>, b: &mut dyn Iterator<Item = char>| a.zip(b).take_while(|(x, y)| x == y).map(|(x, _)| x.len_utf8()).sum::<usize>();
+    let start = same(&mut e.text.chars(), &mut text.chars());
+    let tail = same(&mut e.text[start..].chars().rev(), &mut text[start..].chars().rev());
+    let (old, new) = (e.text.len() - tail, text.len() - tail);
+    let at = |p: usize| match p {
+        p if p <= start => p,
+        p if p >= old => p - old + new,
+        p => p.min(new),
+    };
+    let (anchor, focus) = (at(e.anchor), at(e.focus));
+    e.undo_group(|e| {
+        e.set_selection(start, old);
+        e.insert(&text[start..new]);
+    });
+    e.set_selection(anchor, focus);
+}
+
 /// The sample folder: `~/Documents/Field Notes`, as the design has it. If a folder with that
 /// name already exists and is not Quire's sample, the sample goes to Quire's data folder.
-pub fn sample_path() -> PathBuf {
+fn sample_path(p: &Persist) -> PathBuf {
     let docs = store::documents_dir().join(crate::sample::NAME);
     let fallback = store::dirs().map(|d| d.data().join(crate::sample::NAME));
-    let p = store::load();
     if let Some(known) = p.vaults.iter().find(|v| v.name == crate::sample::NAME && (v.path == docs || Some(&v.path) == fallback.as_ref())) {
         return known.path.clone();
     }
@@ -282,7 +326,7 @@ fn seed_sample(p: &mut Persist) {
     if p.seeded {
         return;
     }
-    let path = sample_path();
+    let path = sample_path(p);
     if !path.exists() && vault::write_sample(&path).is_err() {
         return;
     }
@@ -367,10 +411,6 @@ impl App {
         self.rebuild_names();
     }
 
-    pub(crate) fn mark_dirty_pub(&mut self, rel: &str) {
-        self.mark_dirty(rel);
-    }
-
     fn rebuild_names(&mut self) {
         self.names = Names::build(self.files());
         self.names_gen += 1;
@@ -379,13 +419,13 @@ impl App {
     pub fn folder_list(&self) -> Vec<String> {
         let Some(v) = &self.vault else { return Vec::new() };
         let mut set: BTreeSet<String> = v.folders.iter().cloned().collect();
+        // A note from another app can bring new folders, one in the other.
         for p in v.files.keys() {
-            let d = md::dir(p);
-            if !d.is_empty() {
-                set.insert(d.to_string());
-            }
+            set.extend(p.match_indices('/').map(|(i, _)| p[..i].to_string()));
         }
-        set.into_iter().collect()
+        let mut list: Vec<String> = set.into_iter().collect();
+        list.sort_by_cached_key(|f| crate::order::key(f));
+        list
     }
 
     // ---------- Persistence ----------
@@ -421,6 +461,11 @@ impl App {
         // Changes from other apps come first. A note with unsaved edits is still marked, so its
         // edits win over a change read at the same moment.
         let mut changed = self.apply_outside_changes();
+        // A rename is done when its field loses the focus.
+        if self.renaming.as_ref().is_some_and(|e| !e.focused) {
+            self.finish_rename();
+            changed = true;
+        }
         if self.save_at.is_some_and(|due| t >= due) {
             self.flush_notes();
         } else if let Some(due) = self.save_at {
@@ -436,7 +481,7 @@ impl App {
             self.mcp_copied = false;
             changed = true;
         }
-        changed |= self.sync_mcp_http();
+        changed |= self.sync_mcp_http(t, tx);
         changed |= self.check_link_click(tx);
         changed |= self.poll_sync(t, tx);
         changed |= self.poll_update(t, tx);
@@ -452,12 +497,22 @@ impl App {
                 changed = true;
             }
         }
+        self.start_at_top(tx);
+        // The tab of the note on screen stays in sight when the strip scrolls.
+        if self.tab_in_sight != self.active {
+            self.tab_in_sight = self.active.clone();
+            if let Some(a) = &self.active {
+                tx.scroll_into_view(format!("tab:{a}"));
+            }
+        }
         changed
     }
 
     pub fn set_waker(&mut self, w: rune::Waker) {
         self.images.start(w.clone());
+        self.dictation.look(w.clone());
         self.theme_changed = Some(crate::watch::watch_theme(w.clone()));
+        self.writer.set_waker(w.clone());
         self.waker = Some(w);
         self.watch_vault();
     }
@@ -466,39 +521,49 @@ impl App {
         self.watcher = self.vault.as_ref().map(|v| crate::watch::start(v.path.clone(), self.waker.clone()));
     }
 
-    /// Takes changes other apps made to the folder. A note with edits not yet saved keeps
-    /// the edits. They overwrite the outside change when they save.
+    /// Takes changes other apps made to the folder. A note with edits not yet saved, or with a
+    /// save that failed, keeps the edits. The save then keeps the other text in a conflict copy.
     pub(crate) fn apply_outside_changes(&mut self) -> bool {
         let Some(w) = &self.watcher else { return false };
         let c = match w.inbox.lock() {
             Ok(mut b) => std::mem::take(&mut *b),
             Err(_) => return false,
         };
-        if c.changed.is_empty() && c.removed.is_empty() {
+        if c.is_empty() {
             return false;
         }
         let mut any = false;
         let root = self.vault.as_ref().map(|v| v.path.clone()).unwrap_or_default();
+        if let Some(v) = &mut self.vault {
+            let n = v.folders.len();
+            v.folders.retain(|f| !c.gone_folders.contains(f) || !vault::is_gone(&root.join(f)));
+            any |= v.folders.len() != n;
+            for f in c.new_folders {
+                if !v.folders.contains(&f) && root.join(&f).is_dir() {
+                    v.folders.push(f);
+                    any = true;
+                }
+            }
+            v.folders.sort();
+        }
         for (rel, text) in c.changed {
-            if self.dirty.contains(&rel) || self.files().get(&rel) == Some(&text) {
+            if self.dirty.contains(&rel) || self.writer.is_unsaved(&root, &rel) || self.files().get(&rel) == Some(&text) {
                 continue;
             }
             // Quire's own save, read back by the watcher. The editor can already hold newer
-            // words, and the old text must not replace them.
-            if self.writer.saved_here(&root, &rel, &text) {
+            // words, and the old text must not replace them. Another app can also bring that
+            // text back, and then it is still in the file.
+            if self.writer.saved_here(&root, &rel, &text) && vault::read_note(&root.join(&rel)).ok().as_ref() != Some(&text) {
                 continue;
             }
+            self.writer.forget_saves(&root, &rel);
             if self.unlocked.contains_key(&rel) {
                 self.outside_locked_text(&rel, text);
                 any = true;
                 continue;
             }
             let new = !self.files().contains_key(&rel);
-            if let Some(e) = self.edits.get_mut(&rel) {
-                let (a, b) = (e.anchor.min(text.len()), e.focus.min(text.len()));
-                e.replace_text(text.clone());
-                e.set_selection(a, b);
-            }
+            self.show_text(&rel, &text);
             if let Some(v) = &mut self.vault {
                 if new {
                     v.born.insert(rel.clone(), now_ns());
@@ -508,9 +573,12 @@ impl App {
             any = true;
         }
         for rel in c.removed {
-            if self.dirty.contains(&rel) {
+            // Some programs remove a file for a moment while they save it.
+            let gone = vault::is_gone(&root.join(&rel));
+            if !gone || self.dirty.contains(&rel) || self.writer.is_unsaved(&root, &rel) {
                 continue;
             }
+            self.writer.forget_saves(&root, &rel);
             if let Some(v) = &mut self.vault {
                 if v.files.remove(&rel).is_some() {
                     any = true;
@@ -524,6 +592,7 @@ impl App {
         }
         if any {
             self.rebuild_names();
+            self.ensure_edit();
         }
         any
     }
@@ -553,12 +622,13 @@ impl App {
     }
 
     /// Starts, updates or stops the HTTP MCP server to match the settings.
-    fn sync_mcp_http(&mut self) -> bool {
+    fn sync_mcp_http(&mut self, t: f64, tx: &mut Tx) -> bool {
         let m = &self.persist.settings.mcp;
         let want = m.enabled && m.transport == "http" && self.vault.is_some();
         let port: Option<u16> = m.port.parse().ok().filter(|p| *p > 0);
         if !want || port.is_none() {
             let had = self.mcp_http.take().is_some() || self.mcp_http_error.is_some();
+            self.mcp_http_retry = None;
             if want && port.is_none() {
                 let msg = Some("not running · the port must be a number from 1 to 65535".to_string());
                 let changed = self.mcp_http_error != msg;
@@ -585,35 +655,65 @@ impl App {
             }
             self.mcp_http = None;
         }
-        if self.mcp_http_error.is_some() && self.mcp_http_failed_port == Some(port) {
+        if let Some((failed, again)) = self.mcp_http_retry
+            && failed == port
+            && t < again
+        {
+            tx.wake_after(Duration::from_secs_f64(again - t));
             return false;
         }
-        match crate::mcp::serve_http(port, cfg) {
+        let error = match crate::mcp::serve_http(port, cfg) {
             Ok(srv) => {
                 self.mcp_http = Some(srv);
-                self.mcp_http_error = None;
-                self.mcp_http_failed_port = None;
+                self.mcp_http_retry = None;
+                None
             }
+            // Another copy of Quire can have the port. After an update that copy quits soon.
             Err(e) => {
-                self.mcp_http_error = Some(format!("not running · port {port}: {e}"));
-                self.mcp_http_failed_port = Some(port);
+                self.mcp_http_retry = Some((port, t + 5.0));
+                tx.wake_after(Duration::from_secs(5));
+                Some(format!("not running · port {port}: {e}"))
             }
-        }
-        true
+        };
+        let changed = self.mcp_http.is_some() || self.mcp_http_error != error;
+        self.mcp_http_error = error;
+        changed
     }
 
     pub fn flush_notes(&mut self) {
         self.save_at = None;
-        let Some(v) = &self.vault else { return };
-        let wrote = !self.dirty.is_empty();
-        for rel in std::mem::take(&mut self.dirty) {
-            if let Some(text) = v.files.get(&rel) {
-                self.writer.send(Op::Write { root: v.path.clone(), rel, text: text.clone() });
-            }
-        }
-        if wrote {
+        if self.send_unsaved() {
             self.sync_after_save();
         }
+    }
+
+    /// Saves unsaved notes and waits for the disk, for code that reads or replaces a folder next.
+    fn save_and_wait(&mut self) {
+        self.flush_notes();
+        self.writer.wait(Duration::from_secs(5));
+    }
+
+    /// Gives the unsaved notes to the writer. True when there were any.
+    pub(crate) fn send_unsaved(&mut self) -> bool {
+        let Some(v) = &self.vault else { return false };
+        let any = !self.dirty.is_empty();
+        for rel in std::mem::take(&mut self.dirty) {
+            if let Some(text) = v.files.get(&rel) {
+                self.writer.save(&v.path, &rel, text, self.was.remove(&rel));
+            }
+        }
+        self.was.clear();
+        any
+    }
+
+    /// Puts a note's new text in the folder copy, to save soon.
+    pub(crate) fn change(&mut self, rel: &str, text: String) {
+        let Some(v) = &mut self.vault else { return };
+        let was = v.files.insert(rel.to_string(), text);
+        if !self.dirty.contains(rel) {
+            self.was.insert(rel.to_string(), was);
+        }
+        self.mark_dirty(rel);
     }
 
     pub fn flush_state(&mut self) {
@@ -622,25 +722,23 @@ impl App {
         self.writer.send(Op::SaveState(Box::new(self.persist.clone())));
     }
 
-    /// Saves everything now, for quitting: queued disk work finishes, then unsaved notes are
-    /// written on this thread, so nothing is lost when the process ends.
+    /// Saves everything now, for quitting: queued disk work finishes, then notes that are still
+    /// unsaved are written on this thread, so nothing is lost when the process ends.
     pub fn flush_all(&mut self) {
-        self.save_at = None;
+        self.finish_rename();
+        self.flush_notes();
         self.writer.wait(Duration::from_secs(5));
-        if let Some(v) = &self.vault {
-            for rel in std::mem::take(&mut self.dirty) {
-                if let Some(text) = v.files.get(&rel) {
-                    if let Err(e) = vault::write_note(&v.path, &rel, text) {
-                        eprintln!("quire: could not save {rel}: {e}");
-                    }
-                }
-            }
+        for (rel, e) in self.writer.save_now() {
+            eprintln!("quire: could not save {rel}: {e}");
         }
         self.store_session();
-        if let Some(v) = &self.vault {
+        // From the welcome screen, Quire starts there again.
+        if let Some(v) = self.vault.as_ref().filter(|_| self.screen == Screen::Vault) {
             self.persist.last = Some(v.path.clone());
         }
-        let _ = store::save(&self.persist);
+        if let Err(e) = store::save(&self.persist) {
+            eprintln!("quire: could not save the settings: {e}");
+        }
     }
 
     fn mark_dirty(&mut self, rel: &str) {
@@ -652,28 +750,18 @@ impl App {
 
     /// Changes a note's text from outside the editor (a task box, a link rewrite).
     pub fn set_text(&mut self, rel: &str, text: String) {
-        if self.unlocked.contains_key(rel) {
-            if let Some(e) = self.edits.get_mut(rel)
-                && e.text != text
-            {
-                let (a, b) = (e.anchor.min(text.len()), e.focus.min(text.len()));
-                e.replace_text(text.clone());
-                e.set_selection(a, b);
-            }
-            self.store_unlocked(rel, text);
+        // Another device can lock a note between a frame and the press on its task box.
+        if self.note_locked(rel) {
             return;
         }
         if let Some(e) = self.edits.get_mut(rel) {
-            if e.text != text {
-                let (a, b) = (e.anchor.min(text.len()), e.focus.min(text.len()));
-                e.replace_text(text.clone());
-                e.set_selection(a, b);
-            }
+            put_text(e, &text);
         }
-        if let Some(v) = &mut self.vault {
-            v.files.insert(rel.to_string(), text);
+        if self.unlocked.contains_key(rel) {
+            self.store_unlocked(rel, text);
+            return;
         }
-        self.mark_dirty(rel);
+        self.change(rel, text);
     }
 
     // ---------- Folders ----------
@@ -683,8 +771,13 @@ impl App {
     }
 
     pub fn load_vault(&mut self, path: &Path) -> std::io::Result<()> {
-        let v = vault::load(path)?;
-        self.flush_notes();
+        // The folder can be the one that is open now, so its notes go to disk first.
+        self.save_and_wait();
+        let mut v = vault::load(path)?;
+        for (rel, text) in self.writer.unsaved_in(path) {
+            v.born.entry(rel.clone()).or_insert_with(now_ns);
+            v.files.insert(rel, text);
+        }
         self.store_session();
         let key = path.to_string_lossy().into_owned();
         let ses = self.persist.sessions.get(&key).cloned().unwrap_or_default();
@@ -703,6 +796,7 @@ impl App {
         self.persist.last = Some(path.to_path_buf());
         self.vault = Some(v);
         self.edits.clear();
+        self.forget_folder();
         self.rebuild_names();
         if self.waker.is_some() {
             self.watch_vault();
@@ -726,6 +820,19 @@ impl App {
         self.persist_later();
         self.sync_auto(0.5);
         Ok(())
+    }
+
+    /// Drops what belongs to the folder that was open: its unlocked notes, its menus and
+    /// dialogs, and its image list. Another folder can have notes and images at the same paths.
+    fn forget_folder(&mut self) {
+        self.unlocked.clear();
+        self.forget_passwords();
+        self.tree_menu = None;
+        self.new_folder = None;
+        self.dragging = None;
+        self.prev_head = 0;
+        self.last_caret = None;
+        self.images.forget_index();
     }
 
     pub fn open_vault(&mut self, path: PathBuf, tx: &mut Tx) {
@@ -766,8 +873,9 @@ impl App {
     }
 
     pub fn new_vault_path(&self) -> PathBuf {
-        let name = self.creating.as_ref().map_or("", |e| e.text.trim());
-        let name = md::clean_name(if name.is_empty() { "Untitled notebook" } else { name });
+        let name = md::clean_name(self.creating.as_ref().map_or("", |e| &e.text));
+        // A name of dots alone is no name: ".." is the folder above.
+        let name = if name.trim_matches('.').is_empty() { "Untitled notebook" } else { &name };
         store::documents_dir().join(name)
     }
 
@@ -786,7 +894,11 @@ impl App {
     }
 
     pub fn reset_sample(&mut self, tx: &mut Tx) {
-        let path = sample_path();
+        // The open folder keeps its last edits and its tabs. It can be the sample folder, so its
+        // saves finish before the sample goes over them.
+        self.save_and_wait();
+        self.store_session();
+        let path = sample_path(&self.persist);
         if let Err(e) = vault::write_sample(&path) {
             self.notice = Some(format!("Could not restore the sample notes: {e}"));
             return;
@@ -820,6 +932,17 @@ impl App {
         }
     }
 
+    /// Puts a note's new text from the disk or from another device in its editor. The editor of a
+    /// locked note is empty, so a note that is locked before or after the change gets a new one.
+    /// Ctrl+Z then never brings back that empty text, or a text that has a password now.
+    pub(crate) fn show_text(&mut self, rel: &str, text: &str) {
+        if self.note_locked(rel) || crate::lock::is_locked(text) {
+            self.edits.remove(rel);
+        } else if let Some(e) = self.edits.get_mut(rel) {
+            put_text(e, text);
+        }
+    }
+
     pub fn cur_edit_opt(&mut self) -> Option<&mut TextEdit> {
         let a = self.active.clone()?;
         self.edits.get_mut(&a)
@@ -843,16 +966,17 @@ impl App {
         if self.note_locked(&a) {
             return;
         }
-        if let Some(v) = &mut self.vault {
-            if v.files.get(&a) != Some(&text) {
-                v.files.insert(a.clone(), text);
-                self.mark_dirty(&a);
-            }
+        if self.files().get(&a) != Some(&text) {
+            self.change(&a, text);
         }
     }
 
+    /// Gives the keys to the note. A locked note takes them in its password field.
     pub fn focus_editor(&mut self, tx: &mut Tx) {
-        if self.active.is_some() && self.mode == Mode::Source {
+        let Some(a) = &self.active else { return };
+        if self.note_locked(a) {
+            tx.focus("unlock-pass", false);
+        } else if self.mode == Mode::Source {
             tx.focus("editor", false);
             self.want_editor_focus = true;
         }
@@ -862,10 +986,17 @@ impl App {
         if self.files().get(path).is_none() {
             return;
         }
+        // A press on another note also ends a rename, and it comes before the field's blur.
+        if self.active.as_deref() != Some(path) {
+            self.finish_rename();
+        }
         if !self.tabs.iter().any(|t| t == path) {
             self.tabs.push(path.to_string());
         }
         let changed = self.active.as_deref() != Some(path);
+        if changed {
+            self.forget_passwords();
+        }
         self.active = Some(path.to_string());
         let mut d = md::dir(path).to_string();
         while !d.is_empty() {
@@ -906,13 +1037,35 @@ impl App {
         // A closed note locks again.
         self.unlocked.remove(p);
         if self.active.as_deref() == Some(p) {
+            self.forget_passwords();
             self.active = self.tabs.get(i.min(self.tabs.len().saturating_sub(1))).cloned();
             if self.active.is_none() {
                 self.focus = false;
             }
+            // The next note can be one that this window has not shown yet. Without its text the
+            // editor puts each press at the start of the note.
+            self.ensure_edit();
+            self.from_top = true;
         }
         self.renaming = None;
         self.persist_later();
+    }
+
+    /// Closes a tab with a press or a command. A name typed in the name field counts first.
+    pub fn press_close_tab(&mut self, p: &str, tx: &mut Tx) {
+        let renames = self.renaming.is_some() && self.active.as_deref() == Some(p);
+        self.finish_rename();
+        let p = if renames { self.active.clone().unwrap_or_default() } else { p.to_string() };
+        self.close_tab(&p);
+        self.start_at_top(tx);
+        self.focus_editor(tx);
+    }
+
+    /// Scrolls to the top when another note took the place of a closed one.
+    pub(crate) fn start_at_top(&mut self, tx: &mut Tx) {
+        if std::mem::take(&mut self.from_top) {
+            tx.scroll_to_instant("doc-scroll", 0.0, 0.0);
+        }
     }
 
     pub fn toggle_folder(&mut self, p: &str) {
@@ -939,11 +1092,12 @@ impl App {
 
     pub fn delete_note(&mut self) {
         let Some(p) = self.active.clone() else { return };
+        // Unsaved edits go to disk first, so the trash holds the last text.
+        self.flush_notes();
         self.unlocked.remove(&p);
         let Some(v) = &mut self.vault else { return };
         v.files.remove(&p);
         let root = v.path.clone();
-        self.dirty.remove(&p);
         self.writer.send(Op::Delete { root, rel: p.clone() });
         self.recent.retain(|x| x != &p);
         self.pinned.retain(|x| x != &p);
@@ -961,9 +1115,26 @@ impl App {
         let text = match existing {
             Some(t) => t,
             None => {
-                let c = format!("# {}\n\n#journal\n\n", long_date(now.year, now.month, now.day));
+                // The entry can be on disk and not in the list yet, or Quire cannot read it.
+                let file = self.vault.as_ref().map(|v| v.path.join(&p)).unwrap_or_default();
+                let c = match vault::read_note(&file) {
+                    Ok(t) => {
+                        if let Some(v) = &mut self.vault {
+                            v.files.insert(p.clone(), t.clone());
+                        }
+                        t
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        let t = format!("# {}\n\n#journal\n\n", long_date(now.year, now.month, now.day));
+                        self.change(&p, t.clone());
+                        t
+                    }
+                    Err(e) => {
+                        self.notice = Some(format!("Could not open {p}: {e}."));
+                        return;
+                    }
+                };
                 if let Some(v) = &mut self.vault {
-                    v.files.insert(p.clone(), c.clone());
                     v.born.insert(p.clone(), now_ns());
                     if !v.folders.iter().any(|f| f == "Journal") {
                         v.folders.push("Journal".into());
@@ -971,7 +1142,6 @@ impl App {
                     }
                 }
                 self.rebuild_names();
-                self.mark_dirty(&p);
                 c
             }
         };
@@ -980,8 +1150,9 @@ impl App {
     }
 
     pub fn open_link(&mut self, name: &str, tx: &mut Tx) {
-        let t = md::link_target(name).to_string();
-        if t.is_empty() {
+        let t = md::link_target(name);
+        // An image file is no note, so a link to it never makes one.
+        if t.is_empty() || md::is_image(&t) {
             return;
         }
         match self.names.resolve(&t).map(str::to_string) {
@@ -1003,6 +1174,8 @@ impl App {
         e.set_selection(0, n);
         e.focused = true;
         self.renaming = Some(e);
+        // Focus mode hides the name.
+        self.focus = false;
         tx.focus("rename", false);
     }
 
@@ -1011,57 +1184,80 @@ impl App {
         self.focus_editor(tx);
     }
 
+    /// Enter in the name field.
     pub fn commit_rename(&mut self, tx: &mut Tx) {
+        self.finish_rename();
+        self.focus_editor(tx);
+    }
+
+    /// Closes the name field and gives the note the name in it. An empty name changes nothing.
+    pub(crate) fn finish_rename(&mut self) {
         let Some(e) = self.renaming.take() else { return };
         let Some(old) = self.active.clone() else { return };
-        let val = md::clean_name(&e.text);
+        let val = crate::folders::note_name(&e.text);
         let np = md::join(md::dir(&old), &format!("{val}.md"));
-        let exists = self.files().contains_key(&np);
-        if val.is_empty() || np == old || exists {
-            self.focus_editor(tx);
+        if val.is_empty() || np == old || self.refuse_name(&np, "notes") {
             return;
         }
+        if self.files().contains_key(&np) {
+            self.say_name_taken(md::dir(&old), &val);
+            return;
+        }
+        self.move_file(&old, &np);
+    }
+
+    /// Gives the note at `from` the path `to`, on disk and in everything that knows the note by
+    /// its path. The note keeps its tab, caret and history, and links to it follow. A file that
+    /// cannot move stays where it is, with a notice.
+    pub(crate) fn move_file(&mut self, from: &str, to: &str) {
         // Pending writes go first, so the file to rename exists on disk.
         self.flush_notes();
-        let old_base = md::base(&old).to_string();
-        let update = self.settings().update_links;
-        let Some(v) = &mut self.vault else { return };
-        let root = v.path.clone();
-        let text = v.files.remove(&old).unwrap_or_default();
-        v.files.insert(np.clone(), text);
-        if let Some(b) = v.born.remove(&old) {
-            v.born.insert(np.clone(), b);
+        let Some(root) = self.vault.as_ref().map(|v| v.path.clone()) else { return };
+        if let Err(e) = self.writer.rename(&root, from, to) {
+            let taken = e.kind() == std::io::ErrorKind::AlreadyExists && std::fs::symlink_metadata(root.join(to)).is_ok();
+            self.notice = Some(if taken {
+                format!("{} already has a file named {}.", crate::folders::place(md::dir(to)), to.rsplit('/').next().unwrap_or(to))
+            } else {
+                format!("Could not rename {}: {e}.", md::base(from))
+            });
+            return;
         }
-        let mut rewritten = Vec::new();
-        if update {
-            for (p, t) in v.files.iter_mut() {
-                let nt = md::rewrite_links(t, &old_base, &val);
-                if nt != *t {
-                    *t = nt;
-                    rewritten.push(p.clone());
+        if let Some(v) = &mut self.vault {
+            let text = v.files.remove(from).unwrap_or_default();
+            v.files.insert(to.to_string(), text);
+            if let Some(b) = v.born.remove(from) {
+                v.born.insert(to.to_string(), b);
+            }
+        }
+        if let Some(u) = self.unlocked.remove(from) {
+            self.unlocked.insert(to.to_string(), u);
+        }
+        if let Some(ed) = self.edits.remove(from) {
+            self.edits.insert(to.to_string(), ed);
+        }
+        for t in self.tabs.iter_mut().chain(self.recent.iter_mut()).chain(self.pinned.iter_mut()).chain(self.active.iter_mut()) {
+            if t == from {
+                *t = to.to_string();
+            }
+        }
+        let before = self.names.clone();
+        self.rebuild_names();
+        if self.settings().update_links {
+            // The note keeps its images in the new folder.
+            let text = match self.unlocked.get(to) {
+                Some(u) => Some(&u.text),
+                None => self.files().get(to).filter(|t| !crate::lock::is_locked(t)),
+            };
+            if let Some(t) = text.filter(|_| md::dir(from) != md::dir(to)) {
+                let new = crate::images::move_note(&root, t, md::dir(from), md::dir(to));
+                if new != *t {
+                    self.set_text(to, new);
                 }
             }
-        }
-        // The rename goes to disk first, then any rewritten notes, the renamed one included.
-        self.writer.send(Op::Rename { root, from: old.clone(), to: np.clone() });
-        if let Some(u) = self.unlocked.remove(&old) {
-            self.unlocked.insert(np.clone(), u);
-        }
-        if let Some(ed) = self.edits.remove(&old) {
-            self.edits.insert(np.clone(), ed);
-        }
-        for p in rewritten {
-            let t = self.files().get(&p).cloned().unwrap_or_default();
-            self.set_text(&p, t);
-        }
-        for t in self.tabs.iter_mut().chain(self.recent.iter_mut()).chain(self.pinned.iter_mut()) {
-            if *t == old {
-                *t = np.clone();
+            for (p, t) in md::relink(self.files(), &before, &self.names, from, to) {
+                self.set_text(&p, t);
             }
         }
-        self.active = Some(np);
-        self.rebuild_names();
-        self.focus_editor(tx);
         self.persist_later();
         self.sync_after_save();
     }
@@ -1137,7 +1333,8 @@ impl App {
         }
     }
 
-    /// Starts macOS dictation when it is due, and shows a failed start.
+    /// Shows the button when the system has dictation, starts macOS dictation when it is due, and
+    /// shows a failed start.
     fn poll_dictation(&mut self, tx: &mut Tx) -> bool {
         if let Some(due) = self.dictation.start_at {
             let now = Instant::now();
@@ -1148,12 +1345,13 @@ impl App {
                 tx.wake_after(due - now);
             }
         }
+        let found = self.dictation.found();
         match self.dictation.take_error() {
             Some(m) => {
                 self.notice = Some(m);
                 true
             }
-            None => false,
+            None => found,
         }
     }
 
@@ -1177,6 +1375,8 @@ impl App {
         self.settings_open = false;
         let n = self.query.text.len();
         self.query.set_selection(0, n);
+        // A narrow window has no sidebar. The editor must not take the words meant for the field.
+        tx.blur();
         tx.focus("search", false);
     }
 
@@ -1200,6 +1400,11 @@ impl App {
     pub fn close_palette(&mut self, tx: &mut Tx) {
         self.palette = None;
         self.focus_editor(tx);
+    }
+
+    /// Whether a sheet, a menu or a dialog lies over the note.
+    pub fn note_covered(&self) -> bool {
+        self.palette.is_some() || self.settings_open || self.vault_menu || self.tree_menu.is_some() || self.lock_dialog.is_some()
     }
 
     /// Escape closes the topmost thing, as in the design.
@@ -1331,6 +1536,65 @@ mod watch_race_tests {
             feed(s, "edited in another app");
             assert!(s.apply_outside_changes());
             assert_eq!(s.active_text(), "edited in another app");
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Another app changes a note, or deletes it, and then puts the old text back. Quire saved that
+    /// text itself a moment before, but it is in the file again now.
+    #[test]
+    fn a_change_that_another_app_takes_back_comes_in() {
+        let _env = crate::scroll_tests::ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("quire-watchback-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        // SAFETY: the ENV lock keeps other tests that read these variables out.
+        unsafe {
+            std::env::set_var("HOME", &dir);
+            std::env::set_var("XDG_CONFIG_HOME", dir.join("cfg"));
+            std::env::set_var("XDG_DATA_HOME", dir.join("data"));
+        }
+        let root = dir.join("notes");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("Draft.md"), "one").unwrap();
+        let mut rt = Runtime::new(super::init(), crate::ui::view, (1280.0, 800.0), Env { system_dark: false, scale: 1.0 });
+        rt.update(|s, tx| {
+            s.open_vault(root.clone(), tx);
+            s.watcher = Some(crate::watch::Watcher::idle());
+            s.mode = super::Mode::Source;
+            s.open_file("Draft.md", None, tx);
+            let save = |s: &mut super::App, t: &str| {
+                s.cur_edit().replace_text(t.to_string());
+                s.after_edit();
+                s.flush_notes();
+                // A note that still waits for the disk takes no change from outside.
+                s.writer.wait(std::time::Duration::from_secs(5));
+            };
+            // Another app changes or deletes the file, and the watcher tells about it.
+            let feed = |s: &mut super::App, text: Option<&str>| {
+                let file = root.join("Draft.md");
+                if let Ok(mut b) = s.watcher.as_ref().unwrap().inbox.lock() {
+                    match text {
+                        Some(t) => {
+                            std::fs::write(file, t).unwrap();
+                            b.changed.push(("Draft.md".into(), t.into()));
+                        }
+                        None => {
+                            std::fs::remove_file(file).unwrap();
+                            b.removed.push("Draft.md".into());
+                        }
+                    }
+                }
+                s.apply_outside_changes();
+                assert_eq!(s.files().get("Draft.md").map(String::as_str), text);
+            };
+            save(s, "my own words");
+            feed(s, Some("changed in another app"));
+            feed(s, Some("my own words"));
+            assert_eq!(s.active_text(), "my own words", "the editor shows what the file has");
+
+            save(s, "more words");
+            feed(s, None);
+            feed(s, Some("more words"));
         });
         let _ = std::fs::remove_dir_all(&dir);
     }

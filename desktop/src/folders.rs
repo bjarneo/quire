@@ -63,12 +63,26 @@ pub fn folder_at(path: &str) -> Option<String> {
     path.split('/').any(|s| matches!(s, "sidebar" | "side-scroll" | "vault-head")).then(String::new)
 }
 
+/// A folder's name at the start of a message.
+pub(crate) fn place(folder: &str) -> &str {
+    if folder.is_empty() { "The folder root" } else { folder }
+}
+
 /// Splits `Drafts/Ideas/Name` into a clean folder path and a clean note name.
-fn split_path(name: &str) -> (String, String) {
+pub(crate) fn split_path(name: &str) -> (String, String) {
     let parts: Vec<String> = name.split('/').map(md::clean_name).filter(|p| !p.is_empty() && p != "." && p != "..").collect();
     match parts.split_last() {
-        Some((last, dirs)) => (dirs.join("/"), last.clone()),
+        Some((last, dirs)) => (dirs.join("/"), note_name(last)),
         None => (String::new(), String::new()),
+    }
+}
+
+/// A clean note name from typed text, which can end in `.md`.
+pub(crate) fn note_name(s: &str) -> String {
+    let name = md::clean_name(s);
+    match md::strip_md(&name).trim_end() {
+        "" => name,
+        n => n.to_string(),
     }
 }
 
@@ -93,15 +107,18 @@ impl App {
                 base_folder = String::new();
                 (d, b)
             }
-            Some(n) => (String::new(), md::clean_name(n)),
+            Some(n) => (String::new(), note_name(n)),
             None => (String::new(), String::new()),
         };
         let folder = if sub.is_empty() { base_folder } else { md::join(&base_folder, &sub) };
         let bn = if bn.is_empty() { "Untitled".to_string() } else { bn };
         let p = self.unique_path(&folder, &bn);
+        if self.refuse_name(&p, "notes") {
+            return;
+        }
         let content = if name.is_some() { format!("# {bn}\n\n") } else { String::new() };
+        self.change(&p, content.clone());
         if let Some(v) = &mut self.vault {
-            v.files.insert(p.clone(), content.clone());
             v.born.insert(p.clone(), crate::app::now_ns());
             let mut d = folder.clone();
             while !d.is_empty() {
@@ -113,7 +130,6 @@ impl App {
             v.folders.sort();
         }
         self.rebuild_names_pub();
-        self.mark_dirty_pub(&p);
         self.screen = crate::app::Screen::Vault;
         self.settings_open = false;
         self.tree_menu = None;
@@ -135,6 +151,7 @@ impl App {
         }
         self.persist.left_open = true;
         self.left_panel = crate::app::Panel::Files;
+        self.focus = false;
         self.new_folder = Some(NewFolder { parent: parent.to_string(), edit });
         self.tree_menu = None;
         tx.focus("new-folder", false);
@@ -143,10 +160,10 @@ impl App {
     pub fn commit_new_folder(&mut self) {
         let Some(nf) = self.new_folder.take() else { return };
         let name = md::clean_name(&nf.edit.text);
-        if name.is_empty() || name.starts_with('.') {
+        let path = md::join(&nf.parent, &name);
+        if name.is_empty() || self.refuse_name(&path, "folders") {
             return;
         }
-        let path = md::join(&nf.parent, &name);
         let Some(v) = &mut self.vault else { return };
         if v.folders.contains(&path) {
             self.notice = Some(format!("A folder named {name} is already there."));
@@ -164,6 +181,26 @@ impl App {
         self.sync_after_save();
     }
 
+    pub(crate) fn say_name_taken(&mut self, folder: &str, name: &str) {
+        self.notice = Some(format!("{} already has a note named {name}.", place(folder)));
+    }
+
+    /// True, with a notice, when a name in the path `p` would make the note or folder vanish at
+    /// the next start: Quire hides the name, or the disk refuses it.
+    pub(crate) fn refuse_name(&mut self, p: &str, what: &str) -> bool {
+        // The longest file name that disks take, in bytes.
+        const MAX: usize = 255;
+        let Some(bad) = p.split('/').find(|n| crate::vault::skip(n) || n.len() > MAX) else { return false };
+        self.notice = Some(if bad.len() > MAX {
+            "This name is too long. Pick a shorter name.".into()
+        } else if bad.starts_with('.') {
+            format!("Quire hides {what} that start with a dot. Pick another name.")
+        } else {
+            format!("Quire hides folders named {bad}. Pick another name.")
+        });
+        true
+    }
+
     /// Moves a note into `folder` (`""` is the root), keeping its tab, caret and history.
     pub fn move_note(&mut self, from: &str, folder: &str, tx: &mut Tx) {
         if md::dir(from) == folder || !self.files().contains_key(from) {
@@ -171,59 +208,14 @@ impl App {
         }
         let name = from.rsplit('/').next().unwrap_or(from).to_string();
         let to = md::join(folder, &name);
-        let exists = self.files().contains_key(&to) || self.vault.as_ref().is_some_and(|v| v.path.join(&to).exists());
-        if exists {
-            self.notice = Some(format!("{} already has a note named {}.", if folder.is_empty() { "The folder root" } else { folder }, md::base(&name)));
+        if self.files().contains_key(&to) {
+            self.say_name_taken(folder, md::base(&name));
             return;
         }
-        self.flush_notes();
-        let update = self.settings().update_links;
-        let Some(v) = &mut self.vault else { return };
-        let root = v.path.clone();
-        let text = v.files.remove(from).unwrap_or_default();
-        v.files.insert(to.clone(), text);
-        if let Some(b) = v.born.remove(from) {
-            v.born.insert(to.clone(), b);
-        }
-        self.writer.send(Op::Rename { root, from: from.to_string(), to: to.clone() });
-        // Links by note name still find it. Links that spell out the old folder follow it.
-        let mut rewritten = Vec::new();
-        if update {
-            let (old_full, new_full) = (md::strip_md(from).to_string(), md::strip_md(&to).to_string());
-            if let Some(v) = &mut self.vault {
-                for (p, t) in v.files.iter_mut() {
-                    let nt = md::rewrite_links(t, &old_full, &new_full);
-                    if nt != *t {
-                        *t = nt;
-                        rewritten.push(p.clone());
-                    }
-                }
-            }
-        }
-        if let Some(u) = self.unlocked.remove(from) {
-            self.unlocked.insert(to.clone(), u);
-        }
-        if let Some(e) = self.edits.remove(from) {
-            self.edits.insert(to.clone(), e);
-        }
-        for p in rewritten {
-            let t = self.files().get(&p).cloned().unwrap_or_default();
-            self.set_text(&p, t);
-        }
-        for t in self.tabs.iter_mut().chain(self.recent.iter_mut()).chain(self.pinned.iter_mut()) {
-            if t == from {
-                *t = to.clone();
-            }
-        }
-        if self.active.as_deref() == Some(from) {
-            self.active = Some(to.clone());
-        }
+        self.move_file(from, &to);
         if !folder.is_empty() {
             self.expanded.insert(folder.to_string());
         }
-        self.rebuild_names_pub();
-        self.persist_later();
-        self.sync_after_save();
         let _ = tx;
     }
 
@@ -343,6 +335,7 @@ impl App {
         self.delete_note();
         if was.as_deref() != Some(p) {
             self.active = was.filter(|a| self.files().contains_key(a));
+            self.from_top = false;
         }
     }
 }

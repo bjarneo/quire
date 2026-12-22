@@ -32,7 +32,11 @@ pub fn settings(v: V) -> El {
                 .press(if on { Color::TRANSPARENT } else { p.act })
                 .hover_group()
                 .role("tab")
-                .on_press(move |s: &mut App| s.set_sec = id)
+                .on_press_tx(move |s: &mut App, tx| {
+                    s.set_sec = id;
+                    // The sections share one scroll area. Each one starts at its top.
+                    tx.scroll_to_instant("set-scroll", 0.0, 0.0);
+                })
                 .child(label(lbl, sans(13.5, if on { 500.0 } else { 400.0 }), if on { p.ink } else { p.ink2 }).group_color(p.ink)),
         );
     }
@@ -399,6 +403,10 @@ fn editor(v: V) -> El {
         ("typewriter", "Typewriter scrolling in focus mode", "Keeps the line you are typing near the middle of the window.", |s| s.typewriter, |s| s.typewriter = !s.typewriter),
     ];
     for (key, t, d, get, flip) in toggles {
+        // The framework has no spell checker on Linux.
+        if key == "spell" && cfg!(target_os = "linux") {
+            continue;
+        }
         c = c.child(row_(v, key, t, Some(d), switch(p, &format!("{key}-switch"), get(set), t, move |s, _| flip(s.settings_mut()))));
     }
     c

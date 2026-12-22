@@ -74,7 +74,7 @@ pub fn dialog(v: V) -> El {
         .transition(dialog_motion())
         .role("dialog")
         .label("Lock this note")
-        .modal(true, |s: &mut App| s.lock_dialog = None)
+        .modal_tx(true, |s: &mut App, tx| s.cancel_lock(tx))
         .child(
             col()
                 .gap(6.0)
@@ -93,7 +93,7 @@ pub fn dialog(v: V) -> El {
             .gap(8.0)
             .mt(4.0)
             .child(el().grow(1.0))
-            .child(outline_button(p, "lock-cancel", "Cancel", 32.0, |s, _| s.lock_dialog = None))
+            .child(outline_button(p, "lock-cancel", "Cancel", 32.0, |s, tx| s.cancel_lock(tx)))
             .child(primary_button(p, "lock-ok", "Lock", 32.0, 14.0, 13.0, |s, tx| s.lock_note(tx))),
     );
     el().key("lock-layer").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).paint_order(60).fill(p.scrim_settings).center().child(panel)

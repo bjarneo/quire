@@ -136,6 +136,11 @@ enum Local {
     Image(PathBuf),
 }
 
+/// True when `p` or a folder that holds it is in `set`.
+fn within(set: &BTreeSet<String>, p: &str) -> bool {
+    set.contains(p) || p.match_indices('/').any(|(i, _)| set.contains(&p[..i]))
+}
+
 /// The bytes to upload for a local file.
 fn body(l: &Local) -> Result<std::borrow::Cow<'_, [u8]>, String> {
     match l {
@@ -327,11 +332,15 @@ pub fn device_name() -> String {
     h.or_else(|| std::env::var("COMPUTERNAME").ok()).or_else(|| std::env::var("HOSTNAME").ok()).unwrap_or_else(|| "desktop".into())
 }
 
+/// The path of a conflict copy beside `p`: `name (conflict device).md`. An image keeps its
+/// extension. A long name gets shorter, because a disk takes 255 bytes for a name.
 pub fn conflict_path(p: &str, device: &str, taken: &BTreeSet<String>) -> String {
     let dir = md::dir(p);
     let file = p.rsplit('/').next().unwrap_or(p);
     let (stem, ext) = file.rsplit_once('.').unwrap_or((file, "md"));
     let dev = md::clean_name(device);
+    let dev = &dev[..dev.floor_char_boundary(100)];
+    let stem = &stem[..stem.floor_char_boundary(255 - " (conflict  999).".len() - dev.len() - ext.len().min(100))];
     let mut c = md::join(dir, &format!("{stem} (conflict {dev}).{ext}"));
     let mut n = 2;
     while taken.contains(&c) {
@@ -444,6 +453,7 @@ fn run_with_pins(store: &dyn Store, r: &Remote, root: &Path, device: &str, bp: &
     let manifest = read_manifest(store.as_mut(), &keys)?;
     let loaded = crate::vault::load(root).map_err(|e| format!("Could not read the folder: {e}"))?;
     let local_dirs = loaded.folders.into_iter().collect::<BTreeSet<String>>();
+    let mut unread = loaded.unread;
     let bp = bp.clone();
     let Base { files: base, folders: base_dirs, stamps: old_stamps, pins: base_pins } = load_base(&bp);
     let hash = |t: &[u8]| sign::sha256_hex(t);
@@ -456,19 +466,23 @@ fn run_with_pins(store: &dyn Store, r: &Remote, root: &Path, device: &str, bp: &
     let mut stamps = BTreeMap::new();
     for rel in crate::images::list(root) {
         let path = root.join(&rel);
-        let Some((size, t)) = stamp(&path) else { continue };
-        if size > crate::images::MAX_BYTES {
+        let known = stamp(&path).filter(|(size, _)| *size <= crate::images::MAX_BYTES).and_then(|(size, t)| {
+            let h = match old_stamps.get(&rel) {
+                Some((s0, t0, h)) if *s0 == size && *t0 == t => h.clone(),
+                _ => hash(&std::fs::read(&path).ok()?),
+            };
+            Some((size, t, h))
+        });
+        let Some((size, t, h)) = known else {
+            unread.insert(rel);
             continue;
-        }
-        let h = match old_stamps.get(&rel) {
-            Some((s0, t0, h)) if *s0 == size && *t0 == t => h.clone(),
-            _ => match std::fs::read(&path) {
-                Ok(b) => hash(&b),
-                Err(_) => continue,
-            },
         };
         stamps.insert(rel.clone(), (size, t, h.clone()));
         local.insert(rel, (Local::Image(path), h));
+    }
+    // A drive that is away can leave its empty folder. That is no delete of every note.
+    if local.is_empty() && unread.is_empty() && !base.is_empty() && !root.join(".trash").exists() {
+        return Err("The notes folder is empty. Quire deleted nothing from the store. Connect the drive, or add a note and sync again.".into());
     }
     let mut out = Outcome { place: store.place(), root: root.to_path_buf(), ..Default::default() };
     let mut new_base = BTreeMap::new();
@@ -477,7 +491,7 @@ fn run_with_pins(store: &dyn Store, r: &Remote, root: &Path, device: &str, bp: &
     let mut paths: BTreeSet<String> = local.keys().cloned().collect();
     paths.extend(manifest.files.keys().cloned());
     paths.extend(base.keys().cloned());
-    let mut taken: BTreeSet<String> = paths.clone();
+    let mut taken: BTreeSet<String> = paths.union(&unread).cloned().collect();
 
     // 1. Decide what each path needs, without the network.
     enum Step<'a> {
@@ -492,6 +506,11 @@ fn run_with_pins(store: &dyn Store, r: &Remote, root: &Path, device: &str, bp: &
     for p in &paths {
         // A path that leaves the notes folder, or is neither a note nor an image, is skipped.
         if p.split('/').any(|s| s == ".." || s.starts_with('.') || s.is_empty()) || !(p.to_lowercase().ends_with(".md") || md::is_image(p)) {
+            continue;
+        }
+        // It is here, but Quire cannot read it. Both sides stay as they are.
+        if within(&unread, p) {
+            new_base.extend(base.get(p).map(|h| (p.clone(), h.clone())));
             continue;
         }
         let l = local.get(p);
@@ -611,13 +630,17 @@ fn run_with_pins(store: &dyn Store, r: &Remote, root: &Path, device: &str, bp: &
         .collect();
     let holds_notes = |f: &str| {
         let pre = format!("{f}/");
-        kept.iter().any(|p| p.starts_with(&pre))
+        kept.iter().chain(&unread).any(|p| p.starts_with(&pre))
     };
     let mut new_dirs = BTreeSet::new();
     let mut all_dirs: BTreeSet<String> = local_dirs.clone();
     all_dirs.extend(manifest.folders.iter().cloned());
     all_dirs.extend(base_dirs.iter().cloned());
     for f in &all_dirs {
+        if within(&unread, f) {
+            new_dirs.extend(base_dirs.get(f).cloned());
+            continue;
+        }
         let (here, there, before) = (local_dirs.contains(f), manifest.folders.contains(f), base_dirs.contains(f));
         match (here, there) {
             (true, true) => {
@@ -641,7 +664,7 @@ fn run_with_pins(store: &dyn Store, r: &Remote, root: &Path, device: &str, bp: &
 
     // Pins, after the notes: a pin for a note that is gone goes too.
     let mut new_pins = merge_pins(pins, manifest.pins.as_ref(), base_pins.as_ref());
-    new_pins.retain(|p| kept.contains(p));
+    new_pins.retain(|p| kept.contains(p) || within(&unread, p));
     let there = manifest.pins.clone().unwrap_or_default();
     // A manifest without pins gets them only when there is a pin to write.
     if manifest.pins.is_some() || !new_pins.is_empty() {

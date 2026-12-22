@@ -28,8 +28,74 @@ pub enum Source {
 #[derive(Clone)]
 pub enum Remote {
     Loading,
-    Ready(rune::Image),
+    Ready(Picture),
     Failed(String),
+}
+
+/// An image, and how many of its pixels make one point of its own size.
+#[derive(Clone)]
+pub struct Picture {
+    pub image: rune::Image,
+    density: f32,
+}
+
+impl Picture {
+    /// The framework draws an SVG at twice its own size, so that it is sharp on a dense screen.
+    fn load(cache: &rune::ImageCache, bytes: Vec<u8>) -> Picture {
+        if is_svg(&bytes) {
+            return Picture { image: cache.load(alone(&bytes)), density: 2.0 };
+        }
+        Picture { image: cache.load(bytes), density: 1.0 }
+    }
+
+    /// The own width of the image in points. None until it has loaded.
+    pub fn width(&self) -> Option<f32> {
+        self.image.size().map(|[w, _]| w as f32 / self.density)
+    }
+}
+
+/// Gzip as in SVGZ, or markup. No other image format starts with these bytes.
+fn is_svg(bytes: &[u8]) -> bool {
+    let text = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    bytes.starts_with(&[0x1f, 0x8b]) || text.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'<')
+}
+
+/// An SVG without the files that it names. The framework reads each of them, also a device such
+/// as `/dev/zero` that has no end. As in a browser, a link to a part of the drawing or to `data:`
+/// stays. A compressed SVG is not text, and it does not show.
+fn alone(svg: &[u8]) -> Vec<u8> {
+    let Ok(mut rest) = std::str::from_utf8(svg) else { return Vec::new() };
+    let mut out = String::with_capacity(rest.len());
+    while let Some(i) = rest.find("href") {
+        let (name, after) = rest.split_at(i + 4);
+        out.push_str(name);
+        rest = after;
+        let Some(value) = after.trim_start().strip_prefix('=').map(str::trim_start) else { continue };
+        let Some(quote) = value.chars().next().filter(|c| matches!(c, '"' | '\'')) else { continue };
+        let Some((link, end)) = value[1..].split_once(quote) else { continue };
+        let link = link.trim_start();
+        let data = link.contains(',') && link.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("data:"));
+        if !data && !link.starts_with('#') {
+            out.push_str("=\"\"");
+            rest = end;
+        }
+    }
+    out.push_str(rest);
+    out.into_bytes()
+}
+
+/// The bytes of an SVG file. The framework also draws an SVG that has the name of another format.
+fn svg_file(path: &Path) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut bytes = Vec::new();
+    file.by_ref().take(1024).read_to_end(&mut bytes).ok()?;
+    let named = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg"));
+    if !named && !is_svg(&bytes) && !bytes.iter().all(u8::is_ascii_whitespace) {
+        return None;
+    }
+    file.read_to_end(&mut bytes).ok()?;
+    Some(bytes)
 }
 
 /// The image cache and the web images, made when the app gets its waker.
@@ -42,7 +108,7 @@ pub struct Images {
     index: std::cell::RefCell<Option<Vec<String>>>,
     /// Handles of the files the preview shows, by path and file time. The cache frees an image
     /// when its last handle drops, so these keep a loading image alive between frames.
-    files: std::cell::RefCell<HashMap<(PathBuf, u128), rune::Image>>,
+    files: std::cell::RefCell<HashMap<(PathBuf, u128), Picture>>,
     /// How many kept images had loaded at the last poll.
     done: std::cell::Cell<usize>,
 }
@@ -55,19 +121,23 @@ impl Images {
 
     /// An image file, loaded once and kept while the preview shows it. A file that changed on
     /// disk loads again.
-    pub fn file(&self, path: &Path) -> Option<rune::Image> {
+    pub fn file(&self, path: &Path) -> Option<Picture> {
         let cache = self.cache.as_ref()?;
         let t = std::fs::metadata(path).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
         let mut files = self.files.borrow_mut();
         if files.len() > 96 {
             files.clear();
         }
-        Some(files.entry((path.to_path_buf(), t)).or_insert_with(|| cache.file(path, 1200.0, crate::theme::scale())).clone())
+        let load = || match svg_file(path) {
+            Some(bytes) => Picture::load(cache, bytes),
+            None => Picture { image: cache.file(path, 1200.0, crate::theme::scale()), density: 1.0 },
+        };
+        Some(files.entry((path.to_path_buf(), t)).or_insert_with(load).clone())
     }
 
     /// True when an image loaded since the last call, so the view runs again with its size.
     pub fn poll(&self) -> bool {
-        let n = self.files.borrow().values().filter(|i| i.is_ready()).count()
+        let n = self.files.borrow().values().filter(|i| i.image.is_ready()).count()
             + self.remote.lock().unwrap_or_else(std::sync::PoisonError::into_inner).values().filter(|r| !matches!(r, Remote::Loading)).count();
         let changed = n != self.done.get();
         self.done.set(n);
@@ -89,7 +159,7 @@ impl Images {
         map.insert(url.to_string(), Remote::Loading);
         let (slot, waker, url2) = (self.remote.clone(), self.waker.clone(), url.to_string());
         let _ = std::thread::Builder::new().name("quire-image".into()).spawn(move || {
-            let got = fetch(&url2).map(|bytes| cache.load(bytes));
+            let got = fetch(&url2).map(|bytes| Picture::load(&cache, bytes));
             let r = match got {
                 Ok(img) => Remote::Ready(img),
                 Err(e) => Remote::Failed(e),
@@ -135,6 +205,13 @@ pub fn list(root: &Path) -> Vec<String> {
     out
 }
 
+/// An image outside the notes folder, by its absolute path. A device such as `/dev/zero` has no
+/// end, and the files in `/proc` give no size, so only a file with a size counts.
+fn outside(path: &str) -> Source {
+    let p = PathBuf::from(path);
+    if p.metadata().is_ok_and(|m| m.is_file() && m.len() > 0) { Source::File(p) } else { Source::Missing(path.to_string()) }
+}
+
 /// `name` with a number before the extension until no file in `dir` has it.
 fn unique(dir: &Path, name: &str) -> String {
     let (stem, ext) = name.rsplit_once('.').map_or((name, ""), |(s, e)| (s, e));
@@ -151,6 +228,34 @@ fn unique(dir: &Path, name: &str) -> String {
         }
         n += 1;
     }
+}
+
+/// The image file that the path `src` means in a note in the folder `dir`: relative to the
+/// note, as Markdown means it, then relative to the notes folder.
+pub fn find(root: &Path, dir: &str, src: &str) -> Option<String> {
+    [dir, ""].iter().filter_map(|base| md::resolve(base, src)).find(|rel| root.join(rel).is_file())
+}
+
+/// The text of a note that moves from the folder `from` to `to`. A relative image path that
+/// does not find its image from there changes.
+pub fn move_note(root: &Path, text: &str, from: &str, to: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut done = 0;
+    for (at, _) in text.match_indices("![") {
+        let Some((img, used)) = (at >= done).then(|| md::image_at(&text[at..])).flatten().filter(|(i, _)| !i.embed) else { continue };
+        let Some(file) = find(root, from, &img.src) else { continue };
+        if find(root, to, &img.src).as_ref() == Some(&file) || md::in_code(text, at) {
+            continue;
+        }
+        // The alt text and the title stay as they are.
+        let raw = at + 2 + img.alt.len() + 2..at + used - 1;
+        let title = text[raw.clone()].find(" \"").map_or(raw.end, |i| raw.start + i);
+        out.push_str(&text[done..raw.start]);
+        out.push_str(&md::link_path(&md::relative(to, &file)));
+        done = if text[raw.clone()].trim_start().starts_with('<') { raw.end } else { title };
+    }
+    out.push_str(&text[done..]);
+    out
 }
 
 impl App {
@@ -176,21 +281,12 @@ impl App {
             return hit.map_or_else(|| Source::Missing(src.to_string()), |p| Source::File(v.path.join(p)));
         }
         if let Some(p) = src.strip_prefix("file://") {
-            return Source::File(PathBuf::from(p));
+            return outside(p);
         }
         if Path::new(src).is_absolute() {
-            return Source::File(PathBuf::from(src));
+            return outside(src);
         }
-        // Relative to the note, as Markdown means it, then relative to the notes folder.
-        for base in [dir, ""] {
-            if let Some(rel) = md::resolve(base, src) {
-                let p = v.path.join(&rel);
-                if p.is_file() {
-                    return Source::File(p);
-                }
-            }
-        }
-        Source::Missing(src.to_string())
+        find(&v.path, dir, src).map_or_else(|| Source::Missing(src.to_string()), |rel| Source::File(v.path.join(rel)))
     }
 
     /// Links image files at the caret of the active note. Files from outside the notes folder
@@ -270,7 +366,7 @@ impl App {
         }
         let e = self.cur_edit();
         let (a, b) = (e.anchor.min(e.focus), e.anchor.max(e.focus).min(e.text.len()));
-        if in_code_block(&e.text, a) {
+        if md::in_code(&e.text, a) {
             return false;
         }
         let insert = if let Some(html) = content.html().filter(|h| crate::html2md::has_formatting(h)) {
@@ -341,18 +437,6 @@ impl App {
     }
 }
 
-/// Whether `at` is inside a fenced code block: an odd number of fence lines come before it.
-fn in_code_block(text: &str, at: usize) -> bool {
-    let at = at.min(text.len());
-    let before = text.get(..at).unwrap_or(text);
-    let fences = before.split('\n').filter(|l| {
-        let t = l.trim_start();
-        t.starts_with("```") || t.starts_with("~~~")
-    });
-    // The line the caret is on counts only when it ends before the caret.
-    fences.count() % 2 == 1
-}
-
 /// One web address and nothing else.
 fn is_web_address(s: &str) -> bool {
     (s.starts_with("https://") || s.starts_with("http://")) && s.len() > 8 && !s.chars().any(char::is_whitespace)
@@ -363,13 +447,76 @@ mod paste_tests {
     use super::*;
 
     #[test]
+    fn an_svg_has_its_own_size() {
+        let cache = rune::ImageCache::new(Arc::new(|| {}));
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40"><rect width="120" height="40" fill="red"/></svg>"#;
+        for text in [svg.to_string(), format!("\u{feff}\n{svg}")] {
+            let p = Picture::load(&cache, text.into_bytes());
+            assert!(p.image.wait().is_ok());
+            assert_eq!(p.width(), Some(120.0));
+        }
+        assert!(!is_svg(b"\x89PNG\r\n\x1a\n"));
+    }
+
+    #[test]
     fn code_blocks_and_addresses() {
         let t = "a\n```\ncode\n```\nb";
-        assert!(!in_code_block(t, 1));
-        assert!(in_code_block(t, t.find("code").unwrap()));
-        assert!(!in_code_block(t, t.len()));
+        assert!(!md::in_code(t, 1));
+        assert!(md::in_code(t, t.find("code").unwrap()));
+        assert!(!md::in_code(t, t.len()));
+        // A line of three marks inside a block of four is code.
+        let t = "````\n```\nx\n````\ny";
+        assert!(md::in_code(t, t.find('x').unwrap()));
+        assert!(!md::in_code(t, t.find('y').unwrap()));
         assert!(is_web_address("https://example.com/a?b=c"));
         assert!(!is_web_address("https://example.com and more"));
         assert!(!is_web_address("example.com"));
+    }
+}
+
+#[cfg(test)]
+mod outside_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_file_with_a_size_is_an_image() {
+        let dir = std::env::temp_dir().join(format!("quire-outside-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("bær.png"), "x").unwrap();
+        std::fs::write(dir.join("empty.png"), "").unwrap();
+        let found = |p: &str| matches!(outside(p), Source::File(_));
+        let at = |name: &str| dir.join(name).to_string_lossy().into_owned();
+        assert!(found(&at("bær.png")));
+        for p in ["/dev/zero", "/dev/stdin", &at("empty.png"), &at("gone.png"), &at("")] {
+            assert!(!found(p), "{p}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_svg_reads_no_other_file() {
+        let own = |svg: &str| String::from_utf8(alone(svg.as_bytes())).unwrap();
+        for link in ["/dev/zero", "\n /dev/zero", "bær.png", "file:///dev/zero", "&x;", "data:/../dev/zero", ""] {
+            assert_eq!(own(&format!("<image href=\"{link}\" width=\"1\"/>")), "<image href=\"\" width=\"1\"/>", "{link}");
+            assert_eq!(own(&format!("<image x:href\t=\n'{link}'/><use href='#a'/>")), "<image x:href=\"\"/><use href='#a'/>", "{link}");
+        }
+        for svg in ["<use href=\"#æ\"/>", "<image href = ' data:image/png;base64,AA=='/>", "<text>href, href=1, href=\"</text>"] {
+            assert_eq!(own(svg), svg);
+        }
+        assert_eq!(alone(&[0x1f, 0x8b, 8]), b"", "a compressed SVG can hide a name");
+    }
+
+    #[test]
+    fn an_svg_is_found_by_its_text() {
+        let dir = std::env::temp_dir().join(format!("quire-svgfile-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |name: &str, text: &str| {
+            std::fs::write(dir.join(name), text).unwrap();
+            svg_file(&dir.join(name)).map(|b| b.len())
+        };
+        let late = format!("{}<svg/>", " ".repeat(5000));
+        assert_eq!((file("a.svg", "<svg/>"), file("b.png", "<svg/>"), file("c.png", &late)), (Some(6), Some(6), Some(5006)));
+        assert_eq!((file("d.png", "\u{89}PNG"), file("e.SVG", "\u{89}PNG")), (None, Some(5)));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

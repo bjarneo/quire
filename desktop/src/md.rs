@@ -3,6 +3,9 @@
 
 use std::collections::BTreeMap;
 
+pub use crate::inline::{Tok, Token, inline_tokens, inside, plain};
+use crate::inline::{link_dest, scan, trimmed};
+
 /// The file name of a note without its folder and without `.md`.
 pub fn base(p: &str) -> &str {
     let name = p.rsplit('/').next().unwrap_or(p);
@@ -19,16 +22,16 @@ pub fn join(d: &str, n: &str) -> String {
 }
 
 pub fn strip_md(p: &str) -> &str {
-    if p.len() >= 3 && p[p.len() - 3..].eq_ignore_ascii_case(".md") { &p[..p.len() - 3] } else { p }
+    // The third last byte can be inside a letter, as in "Møte". `split_at_checked` returns None there.
+    match p.split_at_checked(p.len().saturating_sub(3)) {
+        Some((name, ext)) if ext.eq_ignore_ascii_case(".md") => name,
+        _ => p,
+    }
 }
 
 /// Makes a name safe as a file name: path separators and colons become dashes.
 pub fn clean_name(s: &str) -> String {
     s.chars().map(|c| if matches!(c, '\\' | '/' | ':') { '-' } else { c }).collect::<String>().trim().to_string()
-}
-
-fn is_word(c: char) -> bool {
-    c.is_ascii_alphanumeric() || c == '_'
 }
 
 /// Lowercased lookup from a note name (or a path without `.md`) to its path.
@@ -44,162 +47,80 @@ impl Names {
         }
         Names(m)
     }
+    /// The note that a link or a typed name opens. A `/` at the start means the notes folder
+    /// itself, so a note with that name in another folder does not count.
     pub fn resolve(&self, name: &str) -> Option<&str> {
-        self.0.get(&name.trim().to_lowercase()).map(String::as_str)
+        let note = |n: &String| match n.strip_prefix('/') {
+            Some(full) => self.0.get(full).filter(|p| strip_md(p).to_lowercase() == full),
+            None => self.0.get(n),
+        };
+        spellings(name).iter().find_map(note).map(String::as_str)
     }
+}
+
+/// The names of notes, in lower case, that a link can mean: the words as they are, then the name
+/// that Quire gives to a new note, then the name of that note on a phone. So `[[Idea.md]]` opens
+/// `Idea.md`, `[[What: now]]` opens `What- now.md` and `[[Why?]]` opens `Why_.md`. A `/` at the
+/// start stays.
+fn spellings(target: &str) -> Vec<String> {
+    let raw = target.trim().to_lowercase();
+    let (dir, name) = crate::folders::split_path(&raw);
+    let own = if raw.starts_with('/') { format!("/{}", join(&dir, &name)) } else { join(&dir, &name) };
+    // The storage of a phone does not take these characters.
+    let phone = own.replace(|c| matches!(c, '"' | '*' | ':' | '<' | '>' | '?' | '|' | '\\' | '\u{7f}') || c < ' ', "_");
+    let mut all = vec![raw, own, phone];
+    all.dedup();
+    all
+}
+
+/// The target of a `[[link|alias]]`, and the rest with its `|`. In a table a `\` comes before the `|`.
+fn split_link(inner: &str) -> (&str, &str) {
+    let i = inner.find('|').unwrap_or(inner.len());
+    inner.split_at(if i < inner.len() && inner[..i].ends_with('\\') { i - 1 } else { i })
 }
 
 /// The target of a `[[link|alias]]`, without the alias.
 pub fn link_target(inner: &str) -> String {
-    inner.split('|').next().unwrap_or("").trim().replace('\u{a0}', " ")
+    split_link(inner).0.trim().replace('\u{a0}', " ")
 }
 
 /// CSS `text-wrap: pretty` keeps a paragraph from ending on one word. Joining the last two
 /// words with a no-break space has the same effect on the last line.
 pub fn pretty(t: &str) -> String {
     let t = t.trim_end();
-    match t.rfind(' ') {
-        Some(i) if t[..i].trim_end().contains(' ') => format!("{}\u{a0}{}", &t[..i], &t[i + 1..]),
-        _ => t.to_string(),
-    }
+    last_space(t).map_or(t.to_string(), |i| format!("{}\u{a0}{}", &t[..i], &t[i + 1..]))
 }
 
-// ---------- Inline tokens ----------
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Tok {
-    Code,
-    Wiki,
-    Bold,
-    Italic,
-    Strike,
-    Link,
-    Tag,
-}
-
-/// Finds inline Markdown tokens in one line, as the prototype's `inlineRe` does: the leftmost
-/// match wins, and at one position the first kind in this order.
-pub fn inline_tokens(s: &str) -> Vec<(Tok, std::ops::Range<usize>)> {
-    let b = s.as_bytes();
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < b.len() {
-        if let Some((t, end)) = token_at(s, i) {
-            out.push((t, i..end));
-            i = end;
-        } else {
-            i += s[i..].chars().next().map_or(1, char::len_utf8);
-        }
-    }
-    out
-}
-
-fn prev_char(s: &str, i: usize) -> Option<char> {
-    s[..i].chars().next_back()
-}
-
-/// Index of the first byte at or after `from` that is `stop`, scanning while `ok` holds.
-fn scan(b: &[u8], from: usize, ok: impl Fn(u8) -> bool) -> usize {
-    let mut j = from;
-    while j < b.len() && ok(b[j]) {
-        j += 1;
-    }
-    j
-}
-
-fn token_at(s: &str, i: usize) -> Option<(Tok, usize)> {
-    let b = s.as_bytes();
-    let at = |k: usize| b.get(k).copied();
-    let c = b[i];
-    // `code`
-    if c == b'`' {
-        let j = scan(b, i + 1, |x| x != b'`' && x != b'\n');
-        if j > i + 1 && at(j) == Some(b'`') {
-            return Some((Tok::Code, j + 1));
-        }
-    }
-    // [[wiki]]
-    if c == b'[' && at(i + 1) == Some(b'[') {
-        let j = scan(b, i + 2, |x| x != b']' && x != b'\n');
-        if j > i + 2 && at(j) == Some(b']') && at(j + 1) == Some(b']') {
-            return Some((Tok::Wiki, j + 2));
-        }
-    }
-    // **bold** or __bold__
-    if (c == b'*' || c == b'_') && at(i + 1) == Some(c) {
-        let j = scan(b, i + 2, |x| x != c && x != b'\n');
-        if j > i + 2 && at(j) == Some(c) && at(j + 1) == Some(c) {
-            return Some((Tok::Bold, j + 2));
-        }
-    }
-    // *italic*
-    if c == b'*' {
-        if let Some(n) = at(i + 1) {
-            if n != b'*' && !(n as char).is_whitespace() {
-                let j = scan(b, i + 2, |x| x != b'*' && x != b'\n');
-                if at(j) == Some(b'*') {
-                    return Some((Tok::Italic, j + 1));
-                }
-            }
-        }
-    }
-    // _italic_ with no word character on either side
-    if c == b'_' && !prev_char(s, i).is_some_and(is_word) {
-        if let Some(n) = at(i + 1) {
-            if n != b'_' && !(n as char).is_whitespace() {
-                let j = scan(b, i + 2, |x| x != b'_' && x != b'\n');
-                if at(j) == Some(b'_') && !s[j + 1..].chars().next().is_some_and(is_word) {
-                    return Some((Tok::Italic, j + 1));
-                }
-            }
-        }
-    }
-    // ~~strike~~
-    if c == b'~' && at(i + 1) == Some(b'~') {
-        let j = scan(b, i + 2, |x| x != b'~' && x != b'\n');
-        if j > i + 2 && at(j) == Some(b'~') && at(j + 1) == Some(b'~') {
-            return Some((Tok::Strike, j + 2));
-        }
-    }
-    // [text](url)
-    if c == b'[' {
-        let j = scan(b, i + 1, |x| x != b']' && x != b'\n');
-        if j > i + 1 && at(j) == Some(b']') && at(j + 1) == Some(b'(') {
-            let k = scan(b, j + 2, |x| x != b')' && !(x as char).is_whitespace());
-            if k > j + 2 && at(k) == Some(b')') {
-                return Some((Tok::Link, k + 1));
-            }
-        }
-    }
-    // #tag
-    if c == b'#' && !prev_char(s, i).is_some_and(|p| is_word(p) || p == '#' || p == '&' || p == '/') {
-        if at(i + 1).is_some_and(|x| x.is_ascii_alphabetic()) {
-            let j = scan(b, i + 2, |x| x.is_ascii_alphanumeric() || x == b'_' || x == b'/' || x == b'-');
-            return Some((Tok::Tag, j));
-        }
-    }
-    None
+/// The space between the last two words of a text of three words or more.
+pub fn last_space(t: &str) -> Option<usize> {
+    let i = t.trim_end().rfind(' ')?;
+    t[..i].trim_end().contains(' ').then_some(i)
 }
 
 // ---------- Line kinds (source highlighting and list continuation) ----------
 
-/// `^(#{1,6})(\s+)(.*)$`: the marker with its spaces, and the heading text.
-pub fn heading_line(ln: &str) -> Option<(usize, usize)> {
-    let h = ln.bytes().take_while(|&c| c == b'#').count();
-    if !(1..=6).contains(&h) {
+/// A heading line, `## Title ##`: its level and the byte range of its text, without the marks and
+/// the spaces around it. Up to three spaces can come before the marks.
+pub fn heading_line(ln: &str) -> Option<(usize, std::ops::Range<usize>)> {
+    let t = ln.trim_start_matches(' ');
+    let level = t.bytes().take_while(|&c| c == b'#').count();
+    let text = t[level..].trim_start();
+    if ln.len() - t.len() > 3 || !(1..=6).contains(&level) || text.len() == t.len() - level {
         return None;
     }
-    let sp = ln[h..].chars().take_while(|c| c.is_whitespace()).map(char::len_utf8).sum::<usize>();
-    if sp == 0 {
-        return None;
-    }
-    Some((h, h + sp))
+    let start = ln.len() - text.len();
+    let text = text.trim_end();
+    // Marks at the end close the heading when a space comes before them, so `# C#` keeps its mark.
+    let open = text.trim_end_matches('#');
+    let text = if open.is_empty() || open.ends_with(char::is_whitespace) { open.trim_end() } else { text };
+    Some((level, start..start + text.len()))
 }
 
 /// `^\s*([-*_])(\s*\1){2,}\s*$`
 pub fn is_hr(ln: &str) -> bool {
-    let t: Vec<char> = ln.chars().filter(|c| !c.is_whitespace()).collect();
-    t.len() >= 3 && matches!(t[0], '-' | '*' | '_') && t.iter().all(|&c| c == t[0])
+    let t = ln.trim_start();
+    let Some(m) = t.chars().next().filter(|c| matches!(c, '-' | '*' | '_')) else { return false };
+    t.chars().all(|c| c == m || c.is_whitespace()) && t.chars().filter(|&c| c == m).count() >= 3
 }
 
 /// `^(\s*>+\s?)`: the length of the quote prefix.
@@ -247,7 +168,8 @@ pub fn list_line(ln: &str) -> Option<ListLine> {
         Some(c) if c.is_ascii_digit() => {
             let j = scan(b, i, |x| x.is_ascii_digit());
             match b.get(j) {
-                Some(&p @ (b'.' | b')')) => {
+                // CommonMark takes up to nine digits, so a phone number is text.
+                Some(&p @ (b'.' | b')')) if j - i <= 9 => {
                     number = Some((ln[i..j].parse::<u64>().unwrap_or(0), p as char));
                     i = j + 1;
                 }
@@ -281,138 +203,219 @@ pub fn list_line(ln: &str) -> Option<ListLine> {
     Some(ListLine { indent, marker, after, task, done, text, number })
 }
 
+/// The level of a line in a list. The design moves an item in for each two spaces, or for a tab.
+pub fn level(ln: &str) -> usize {
+    let ws = &ln[..ln.len() - ln.trim_start().len()];
+    ws.chars().map(|c| if c == '\t' { 2 } else { 1 }).sum::<usize>() / 2
+}
+
 /// Numbers the ordered list that holds line `at` again, one step apart from its first item.
-/// Only the items at the indent of line `at` change. Each change is the byte range of an old
-/// number in `text` and the new number, from first to last.
+/// Only the items at the level of line `at` change. Each change is the byte range of an old
+/// number in `text` and the new number, from first to last. The preview counts the same way.
 pub fn renumber(text: &str, at: usize) -> Vec<(std::ops::Range<usize>, String)> {
-    #[derive(Clone, Copy, PartialEq)]
-    enum Kind {
-        Item,
-        Inner,
-        Blank,
-        Text,
+    enum Part {
+        Item(ListLine, u64),
+        /// A blank line, or a line that belongs to an item.
+        Inside,
+        /// The list ends here.
         Stop,
     }
     let lines: Vec<&str> = text.split('\n').collect();
-    let Some(me) = lines.get(at).and_then(|l| list_line(l)) else { return Vec::new() };
-    if me.number.is_none() {
-        return Vec::new();
-    }
-    let ind = me.indent;
-    let kind = |l: &str| match list_line(l) {
-        Some(x) if x.indent == ind && x.number.is_some() => Kind::Item,
-        Some(x) if x.indent > ind => Kind::Inner,
-        Some(_) => Kind::Stop,
-        None if l.trim().is_empty() => Kind::Blank,
-        // A line indented past the marker belongs to an item, also a code fence.
-        None if l.len() - l.trim_start().len() > ind => Kind::Inner,
-        None if is_block_start(l) => Kind::Stop,
-        None => Kind::Text,
-    };
-    // A blank line stays in the list when an item, or text indented under one, comes next.
-    let next_is_item = |from: usize, up: bool| {
-        let mut i = from;
-        loop {
-            if up {
-                if i == 0 {
-                    return false;
-                }
-                i -= 1;
-            } else {
-                i += 1;
-                if i >= lines.len() {
-                    return false;
-                }
+    let kinds = line_kinds(&lines);
+    let item = |i: usize| list_line(lines.get(i)?).filter(|_| kinds[i] == Line::Item);
+    let Some(delim) = item(at).and_then(|l| l.number).map(|n| n.1) else { return Vec::new() };
+    let my = level(lines[at]);
+    let part = |i: usize| match kinds[i] {
+        // Code is inside when its fence is, and a fence at the level of the list ends it.
+        Line::Blank | Line::More | Line::Code => Part::Inside,
+        _ if level(lines[i]) > my => Part::Inside,
+        _ if level(lines[i]) < my => Part::Stop,
+        _ => match item(i) {
+            Some(l) if l.number.is_some_and(|n| n.1 == delim) => {
+                let n = l.number.map_or(0, |n| n.0);
+                Part::Item(l, n)
             }
-            match kind(lines[i]) {
-                Kind::Blank => continue,
-                Kind::Item | Kind::Inner => return true,
-                Kind::Text => return up,
-                Kind::Stop => return false,
-            }
-        }
+            _ => Part::Stop,
+        },
     };
     let mut first = at;
-    let mut below = Kind::Item;
-    let mut i = at;
-    while i > 0 {
-        i -= 1;
-        let k = kind(lines[i]);
-        let ok = match k {
-            Kind::Item | Kind::Inner | Kind::Text => true,
-            // Text under a blank line starts a paragraph after the list.
-            Kind::Blank => below != Kind::Text && next_is_item(i, true),
-            Kind::Stop => false,
-        };
-        if !ok {
-            break;
+    for i in (0..at).rev() {
+        match part(i) {
+            Part::Item(..) => first = i,
+            Part::Inside => {}
+            Part::Stop => break,
         }
-        if k == Kind::Item {
-            first = i;
-        }
-        below = k;
-    }
-    let mut last = at;
-    let mut i = at + 1;
-    while i < lines.len() {
-        let k = kind(lines[i]);
-        let ok = match k {
-            Kind::Item | Kind::Inner | Kind::Text => true,
-            Kind::Blank => next_is_item(i, false),
-            Kind::Stop => false,
-        };
-        if !ok {
-            break;
-        }
-        last = i;
-        i += 1;
-    }
-    let mut starts = Vec::with_capacity(lines.len());
-    let mut off = 0;
-    for l in &lines {
-        starts.push(off);
-        off += l.len() + 1;
     }
     let mut out = Vec::new();
-    let mut n = None;
-    for (i, l) in lines.iter().enumerate().take(last + 1).skip(first) {
-        if kind(l) != Kind::Item {
-            continue;
+    let mut start = lines[..first].iter().map(|l| l.len() + 1).sum::<usize>();
+    let mut want = None;
+    for (i, l) in lines.iter().enumerate().skip(first) {
+        match part(i) {
+            Part::Item(x, num) => {
+                let n = want.unwrap_or(num);
+                want = Some(n + 1);
+                if num != n {
+                    out.push((start + x.marker.start..start + x.marker.end - 1, n.to_string()));
+                }
+            }
+            Part::Inside => {}
+            Part::Stop => break,
         }
-        let Some(x) = list_line(l) else { continue };
-        let Some((num, _)) = x.number else { continue };
-        let want = *n.get_or_insert(num);
-        n = Some(want + 1);
-        if num != want {
-            out.push((starts[i] + x.marker.start..starts[i] + x.marker.end - 1, want.to_string()));
-        }
+        start += l.len() + 1;
     }
     out
 }
 
-/// A fence line opens or closes a code block: `^\s*(```|~~~)`.
-pub fn is_fence(ln: &str) -> bool {
+/// The list line at byte `at` of a note. None when the line is no list item: a rule such as
+/// `- - -`, a line of code, or a year at the start of a line in a paragraph.
+pub fn item_at(text: &str, at: usize) -> Option<ListLine> {
+    let lines: Vec<&str> = text.split('\n').collect();
+    let i = text[..at].matches('\n').count();
+    list_line(lines[i]).filter(|_| line_kinds(&lines)[i] == Line::Item)
+}
+
+// ---------- Lines ----------
+
+/// What a line of a note is. Code, tables and the text of a list item depend on the lines above,
+/// so the editor, the preview and the document facts all ask `line_kinds`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Line {
+    Blank,
+    /// The marks that start or end a code block.
+    Fence,
+    Code,
+    Heading,
+    Rule,
+    Image,
+    Quote,
+    /// The first line of a list item.
+    Item,
+    /// A line under a list item that belongs to its text, indented or not.
+    More,
+    TableHead,
+    TableDelim,
+    TableRow,
+    /// A line of a paragraph.
+    Text,
+}
+
+/// The fence that started a code block: its mark, how many of them, and the columns before them.
+struct Fence {
+    mark: u8,
+    len: usize,
+    indent: usize,
+}
+
+/// The fence that a line starts, three or more of one mark. With a backtick later on the line it
+/// is inline code, as in "```npm i``` installs".
+fn fence_open(ln: &str) -> Option<Fence> {
     let t = ln.trim_start();
-    t.starts_with("```") || t.starts_with("~~~")
+    let mark = t.bytes().next().filter(|c| matches!(c, b'`' | b'~'))?;
+    let len = t.bytes().take_while(|&c| c == mark).count();
+    if len < 3 || (mark == b'`' && t[len..].contains('`')) {
+        return None;
+    }
+    Some(Fence { mark, len, indent: columns(&ln[..ln.len() - t.len()]) })
+}
+
+impl Fence {
+    /// Whether a line ends the code block: the same mark, at least as many, and no text.
+    fn closes(&self, ln: &str) -> bool {
+        let t = ln.trim();
+        t.len() >= self.len && t.bytes().all(|c| c == self.mark)
+    }
+}
+
+/// The width of a text at the start of a line, with a tab stop each four columns.
+fn columns(s: &str) -> usize {
+    s.chars().fold(0, |n, c| if c == '\t' { n + 4 - n % 4 } else { n + 1 })
+}
+
+/// A line of code without the spaces that its fence has before it too.
+fn unindent(ln: &str, cols: usize) -> &str {
+    let end = ln.char_indices().find(|&(i, c)| !matches!(c, ' ' | '\t') || columns(&ln[..i]) >= cols);
+    end.map_or("", |(i, _)| &ln[i..])
+}
+
+/// The kind of each line, and the fence of a code block that has no end.
+fn scan_lines(lines: &[&str]) -> (Vec<Line>, Option<Fence>) {
+    let mut out = Vec::with_capacity(lines.len());
+    let mut fence: Option<Fence> = None;
+    // The level of the first line of the paragraph above.
+    let mut para = 0;
+    while let Some(&ln) = lines.get(out.len()) {
+        let last = out.last().copied();
+        if let Some(f) = &fence {
+            let end = f.closes(ln);
+            out.push(if end { Line::Fence } else { Line::Code });
+            if end {
+                fence = None;
+            }
+            continue;
+        }
+        let kind = if ln.trim_start().is_empty() {
+            Line::Blank
+        } else if let Some(f) = fence_open(ln) {
+            fence = Some(f);
+            Line::Fence
+        } else if heading_line(ln).is_some() {
+            Line::Heading
+        } else if is_hr(ln) {
+            Line::Rule
+        } else if image_line(ln).is_some() {
+            Line::Image
+        } else if ln.trim_start().starts_with('>') {
+            Line::Quote
+        } else if let Some(l) = list_line(ln).filter(|l| last != Some(Line::Text) || level(ln) < para || l.number.is_none_or(|n| n.0 == 1)) {
+            // Under the lines of a paragraph only 1 starts a list, as in CommonMark, so a line that
+            // starts with "2026." or "17. mai" stays text.
+            // The code block of an item can start right after its marker.
+            fence = item_fence(ln, &l);
+            Line::Item
+        } else if table_at(lines, out.len()).is_some() {
+            out.extend([Line::TableHead, Line::TableDelim]);
+            while table_row_at(lines, out.len()) {
+                out.push(Line::TableRow);
+            }
+            continue;
+        } else if matches!(last, Some(Line::Item | Line::More)) {
+            Line::More
+        } else {
+            if last != Some(Line::Text) {
+                para = level(ln);
+            }
+            Line::Text
+        };
+        out.push(kind);
+    }
+    (out, fence)
+}
+
+/// The fence that follows the marker of a list item, as in "- ```js".
+fn item_fence(ln: &str, l: &ListLine) -> Option<Fence> {
+    fence_open(&ln[l.text..]).map(|f| Fence { indent: columns(&ln[..l.text]), ..f })
+}
+
+/// The kind of each line of a note.
+pub fn line_kinds(lines: &[&str]) -> Vec<Line> {
+    scan_lines(lines).0
+}
+
+/// Whether byte `at` is inside a code block. On a fence, the side that the code is on counts.
+pub fn in_code(text: &str, at: usize) -> bool {
+    let before: Vec<&str> = text.get(..at).unwrap_or(text).split('\n').collect();
+    scan_lines(&before).1.is_some()
 }
 
 // ---------- Tables (GitHub Flavored Markdown) ----------
 
 /// The alignment of a table column, from the colons in its delimiter cell.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Align {
     #[default]
     Left,
     Center,
     Right,
-}
-
-/// The part of a table that a line is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum TableLine {
-    Head,
-    Delim,
-    Row,
 }
 
 /// Whether the byte at `i` comes after an odd number of backslashes.
@@ -438,20 +441,15 @@ pub fn table_cells(ln: &str) -> Vec<std::ops::Range<usize>> {
     if end > start && b[end - 1] == b'|' && !escaped(b, end - 1) {
         end -= 1;
     }
-    let trim = |a: usize, z: usize| {
-        let s = &ln[a..z];
-        let a2 = a + (s.len() - s.trim_start().len());
-        a2..a2.max(a + s.trim_end().len())
-    };
     let mut out = Vec::new();
     let mut a = start;
     for i in start..end {
         if b[i] == b'|' && !escaped(b, i) {
-            out.push(trim(a, i));
+            out.push(trimmed(ln, a..i));
             a = i + 1;
         }
     }
-    out.push(trim(a, end));
+    out.push(trimmed(ln, a..end));
     out
 }
 
@@ -495,30 +493,6 @@ fn table_row_at(lines: &[&str], i: usize) -> bool {
     i < lines.len() && !lines[i].trim().is_empty() && !is_block_start(lines[i])
 }
 
-/// The table part of each line, for source highlighting. It finds the same tables as `blocks`.
-pub fn table_lines(text: &str) -> Vec<Option<TableLine>> {
-    let lines: Vec<&str> = text.split('\n').collect();
-    let mut out = vec![None; lines.len()];
-    let mut fence = false;
-    let mut i = 0;
-    while i < lines.len() {
-        if lines[i].trim_start().starts_with("```") {
-            fence = !fence;
-        } else if !fence && table_at(&lines, i).is_some() {
-            out[i] = Some(TableLine::Head);
-            out[i + 1] = Some(TableLine::Delim);
-            i += 2;
-            while table_row_at(&lines, i) {
-                out[i] = Some(TableLine::Row);
-                i += 1;
-            }
-            continue;
-        }
-        i += 1;
-    }
-    out
-}
-
 /// The text of each cell in a row, with `\|` as `|`, as many cells as the table has columns.
 fn row_cells(ln: &str, n: usize) -> Vec<String> {
     let mut cells: Vec<String> = table_cells(ln).into_iter().take(n).map(|r| ln[r].replace("\\|", "|")).collect();
@@ -536,104 +510,60 @@ pub struct Heading {
 }
 
 pub fn headings(text: &str) -> Vec<Heading> {
+    let lines: Vec<&str> = text.split('\n').collect();
     let mut out = Vec::new();
-    let mut fence = false;
-    for (i, ln) in text.split('\n').enumerate() {
-        if ln.trim_start().starts_with("```") {
-            fence = !fence;
-            continue;
-        }
-        if fence {
-            continue;
-        }
-        if let Some((h, start)) = heading_line(ln) {
-            let mut t = ln[start..].trim_end();
-            t = t.trim_end_matches('#').trim_end();
-            if t.is_empty() {
-                continue;
-            }
-            let clean = t.replace("**", "").replace("__", "").replace("[[", "").replace("]]", "");
-            let clean: String = clean.chars().filter(|c| !matches!(c, '*' | '_' | '`')).collect();
-            out.push(Heading { level: h, text: clean, line: i });
-        }
+    for (i, kind) in line_kinds(&lines).into_iter().enumerate() {
+        let Some((level, r)) = heading_line(lines[i]).filter(|(_, r)| kind == Line::Heading && !r.is_empty()) else { continue };
+        out.push(Heading { level, text: plain(&lines[i][r]), line: i });
     }
     out
 }
 
-fn strip_code(t: &str) -> String {
-    // Remove fenced blocks, then inline code spans.
-    let mut out = String::with_capacity(t.len());
-    let mut rest = t;
-    while let Some(a) = rest.find("```") {
-        out.push_str(&rest[..a]);
-        match rest[a + 3..].find("```") {
-            Some(b) => rest = &rest[a + 3 + b + 3..],
-            None => {
-                rest = &rest[a..];
-                break;
-            }
-        }
-    }
-    out.push_str(rest);
-    let mut res = String::with_capacity(out.len());
-    for line in out.split_inclusive('\n') {
-        let mut l = line;
-        loop {
-            let Some(a) = l.find('`') else { break };
-            let Some(b) = l[a + 1..].find('`') else { break };
-            if b == 0 {
-                res.push_str(&l[..a + 1]);
-                l = &l[a + 1..];
-                continue;
-            }
-            res.push_str(&l[..a]);
-            l = &l[a + 1 + b + 1..];
-        }
-        res.push_str(l);
-    }
-    res
+/// The lines of a note that are in no code block.
+fn text_lines(t: &str) -> Vec<&str> {
+    let lines: Vec<&str> = t.split('\n').collect();
+    let kinds = line_kinds(&lines);
+    lines.into_iter().zip(kinds).filter(|(_, k)| !matches!(k, Line::Fence | Line::Code)).map(|(l, _)| l).collect()
 }
 
-/// Every `#tag` in a note, lowercased and once each.
+/// Every `#tag` in a note, lowercased and once each. The preview draws the same ones as tags.
 pub fn note_tags(text: &str) -> Vec<String> {
-    let t = strip_code(text);
+    #[cfg(test)]
+    crate::speed_tests::ran("note_tags");
     let mut seen: Vec<String> = Vec::new();
-    let b = t.as_bytes();
-    for (i, c) in t.char_indices() {
-        if c != '#' {
-            continue;
-        }
-        let ok_before = match prev_char(&t, i) {
-            None => true,
-            Some(p) => p.is_whitespace() || p == '(',
-        };
-        if !ok_before || !b.get(i + 1).is_some_and(|x| x.is_ascii_alphabetic()) {
-            continue;
-        }
-        let j = scan(b, i + 2, |x| x.is_ascii_alphanumeric() || x == b'_' || x == b'/' || x == b'-');
-        let tag = t[i + 1..j].to_lowercase();
-        if !seen.contains(&tag) {
-            seen.push(tag);
+    if !text.contains('#') {
+        return seen;
+    }
+    for ln in text_lines(text).into_iter().filter(|l| l.contains('#')) {
+        for t in inline_tokens(ln).into_iter().filter(|t| t.kind == Tok::Tag) {
+            let tag = t.url.to_lowercase();
+            if !seen.contains(&tag) {
+                seen.push(tag);
+            }
         }
     }
     seen
 }
 
-/// Tags across all notes with the number of notes using each, most used first.
-pub fn tags(files: &BTreeMap<String, String>) -> Vec<(String, usize)> {
-    let mut m: BTreeMap<String, usize> = BTreeMap::new();
-    for t in files.values() {
-        for tag in note_tags(t) {
-            *m.entry(tag).or_default() += 1;
-        }
+/// The tags across all notes, from the tags of each note, with the number of notes using each.
+/// The most used tag comes first.
+pub fn tags<'a>(each: impl Iterator<Item = &'a Vec<String>>) -> Vec<(String, usize)> {
+    let mut m: BTreeMap<&str, usize> = BTreeMap::new();
+    for tag in each.flatten() {
+        *m.entry(tag).or_default() += 1;
     }
-    let mut v: Vec<(String, usize)> = m.into_iter().collect();
-    v.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let mut v: Vec<(String, usize)> = m.into_iter().map(|(t, n)| (t.to_string(), n)).collect();
+    v.sort_by_cached_key(|(tag, n)| (std::cmp::Reverse(*n), crate::order::key(tag)));
     v
 }
 
 /// The `[[...]]` links in a text, as inner text.
 pub fn wiki_links(text: &str) -> Vec<&str> {
+    wiki_ranges(text).into_iter().map(|r| &text[r]).collect()
+}
+
+/// Where the inner texts of the `[[...]]` links are.
+fn wiki_ranges(text: &str) -> Vec<std::ops::Range<usize>> {
     let mut out = Vec::new();
     let mut rest = text;
     let mut off = 0;
@@ -642,7 +572,7 @@ pub fn wiki_links(text: &str) -> Vec<&str> {
         let end = after.find(|c| c == ']' || c == '\n');
         match end {
             Some(e) if e > 0 && after[e..].starts_with("]]") => {
-                out.push(&text[off + a + 2..off + a + 2 + e]);
+                out.push(off + a + 2..off + a + 2 + e);
                 let adv = a + 2 + e + 2;
                 off += adv;
                 rest = &rest[adv..];
@@ -656,19 +586,26 @@ pub fn wiki_links(text: &str) -> Vec<&str> {
     out
 }
 
+/// The names that each link in a note can mean (`spellings`).
+pub fn note_links(text: &str) -> Vec<String> {
+    #[cfg(test)]
+    crate::speed_tests::ran("note_links");
+    wiki_links(text).into_iter().flat_map(|x| spellings(&link_target(x))).collect()
+}
+
 /// Notes that link to `active`, with the number of links in each.
 pub fn backlinks(files: &BTreeMap<String, String>, active: &str) -> Vec<(String, usize)> {
+    let each: Vec<(&String, Vec<String>)> = files.iter().map(|(p, t)| (p, note_links(t))).collect();
+    linked_from(each.iter().map(|(p, l)| (*p, l)), active)
+}
+
+/// `backlinks` from the links of each note (`note_links`).
+pub fn linked_from<'a>(each: impl Iterator<Item = (&'a String, &'a Vec<String>)>, active: &str) -> Vec<(String, usize)> {
     let b = base(active).to_lowercase();
     let full = strip_md(active).to_lowercase();
     let mut out = Vec::new();
-    for (p, t) in files {
-        if p == active {
-            continue;
-        }
-        let n = wiki_links(t).iter().filter(|x| {
-            let t = link_target(x).to_lowercase();
-            t == b || t == full
-        }).count();
+    for (p, links) in each.filter(|(p, _)| *p != active) {
+        let n = links.iter().filter(|t| **t == b || t.strip_prefix('/').unwrap_or(t) == full).count();
         if n > 0 {
             out.push((p.clone(), n));
         }
@@ -676,25 +613,15 @@ pub fn backlinks(files: &BTreeMap<String, String>, active: &str) -> Vec<(String,
     out
 }
 
-/// Counts words as the prototype does: letter or number runs, fenced code left out.
+/// Counts words as the prototype does: letter or number runs, code blocks left out.
 pub fn words(t: &str) -> usize {
-    let mut text = String::with_capacity(t.len());
-    let mut fence = false;
-    let mut lines = t.split('\n').peekable();
-    while let Some(ln) = lines.next() {
-        if ln.starts_with("```") || (fence && ln.contains("```")) {
-            fence = !fence;
-            text.push(' ');
-            continue;
-        }
-        if !fence {
-            text.push_str(ln);
-        }
-        text.push('\n');
-    }
+    text_lines(t).into_iter().map(line_words).sum()
+}
+
+fn line_words(ln: &str) -> usize {
     let mut n = 0;
     let mut in_word = false;
-    for c in text.chars() {
+    for c in ln.chars() {
         let starts = c.is_alphanumeric();
         let cont = starts || c == '\'' || c == '’' || c == '-';
         if in_word {
@@ -764,63 +691,86 @@ pub fn fuzzy(q: &str, s: &str) -> Option<(f32, Vec<usize>)> {
     (j == ql.len()).then_some((score, idx))
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Hit {
     pub line: usize,
     /// Byte offset of the match in its line.
     pub col: usize,
     /// Byte offset of the match in the note.
     pub pos: usize,
+    /// The length of the match in bytes. It can differ from the length of the query.
+    pub len: usize,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SearchResult {
     pub path: String,
+    /// The first matches, `HITS` at most. A common letter has a million in a large folder.
     pub hits: Vec<Hit>,
+    /// The number of all matches.
+    pub count: usize,
     pub name_hit: bool,
 }
+
+/// How many matches of a note a result holds.
+const HITS: usize = 5;
 
 /// Case-insensitive full-text search, sorted as the prototype sorts.
 pub fn search(files: &BTreeMap<String, String>, q: &str) -> Vec<SearchResult> {
     let ql = q.to_lowercase();
-    let mut out = Vec::new();
-    if ql.is_empty() {
-        return out;
+    by_rank(files.iter().filter_map(|(p, t)| search_note(p, t, &t.to_lowercase(), &ql)).collect())
+}
+
+/// The result of one note, or `None` without a match. `low` is its text in lower case, and `ql`
+/// is the query in lower case.
+pub fn search_note(path: &str, text: &str, low: &str, ql: &str) -> Option<SearchResult> {
+    // A locked note's text is sealed, so search has nothing to find in it. A query with a line
+    // break, from a paste, is in no line.
+    if ql.is_empty() || text.starts_with(crate::lock::MAGIC) {
+        return None;
     }
-    for (p, t) in files {
-        // A locked note's text is sealed, so search has nothing to find in it.
-        if t.starts_with(crate::lock::MAGIC) {
-            continue;
+    let count = if ql.contains('\n') { 0 } else { low.matches(ql).count() };
+    let mut hits = Vec::new();
+    let mut off = 0;
+    for (line, (ln, low)) in text.split('\n').zip(low.split('\n')).enumerate() {
+        if hits.len() == count.min(HITS) {
+            break;
         }
-        let mut hits = Vec::new();
-        let mut off = 0;
-        for (li, ln) in t.split('\n').enumerate() {
-            let low = ln.to_lowercase();
-            // Lowercasing can change byte lengths; only trust offsets when it does not.
-            if low.len() == ln.len() {
-                let mut from = 0;
-                while let Some(i) = low[from..].find(&ql) {
-                    let col = from + i;
-                    hits.push(Hit { line: li, col, pos: off + col });
-                    from = col + ql.len().max(1);
-                    if from >= low.len() {
-                        break;
-                    }
-                }
-            } else if low.contains(&ql) {
-                hits.push(Hit { line: li, col: 0, pos: off });
-            }
-            off += ln.len() + 1;
+        for (at, _) in low.match_indices(ql).take(HITS - hits.len()) {
+            let (col, len) = place(ln, at, ql.len());
+            hits.push(Hit { line, col, pos: off + col, len });
         }
-        let name_hit = base(p).to_lowercase().contains(&ql);
-        if !hits.is_empty() || name_hit {
-            out.push(SearchResult { path: p.clone(), hits, name_hit });
-        }
+        off += ln.len() + 1;
     }
-    out.sort_by(|a, b| {
-        (b.name_hit as u8).cmp(&(a.name_hit as u8)).then(b.hits.len().cmp(&a.hits.len())).then_with(|| a.path.cmp(&b.path))
-    });
-    out
+    let name_hit = base(path).to_lowercase().contains(ql);
+    (count > 0 || name_hit).then(|| SearchResult { path: path.to_string(), hits, count, name_hit })
+}
+
+/// Where the `len` bytes at `at` in the lower case of `line` are in `line`: the offset and the
+/// length. A letter can have another length in lower case, such as `ẞ` with 3 bytes and `ß` with 2.
+fn place(line: &str, at: usize, len: usize) -> (usize, usize) {
+    if line.is_ascii() {
+        return (at, len);
+    }
+    let (mut low, mut start, mut end) = (0, None, 0);
+    for (i, c) in line.char_indices() {
+        if low >= at + len {
+            break;
+        }
+        low += c.to_lowercase().map(char::len_utf8).sum::<usize>();
+        if low > at {
+            start.get_or_insert(i);
+        }
+        end = i + c.len_utf8();
+    }
+    let start = start.unwrap_or(end);
+    (start, end - start)
+}
+
+/// Notes with the query in the name come first, then the most matches.
+pub fn by_rank(mut results: Vec<SearchResult>) -> Vec<SearchResult> {
+    results.sort_by_cached_key(|r| (std::cmp::Reverse((r.name_hit, r.count)), crate::order::key(&r.path)));
+    results
 }
 
 /// Line index and byte offset of the line start for byte `pos`.
@@ -867,45 +817,43 @@ pub fn toggle_task(text: &str, line: usize) -> String {
     lines.join("\n")
 }
 
-/// Rewrites `[[old]]` and `[[old|alias]]` links to `new`, case-insensitively.
-pub fn rewrite_links(text: &str, old: &str, new: &str) -> String {
-    let old_l = old.to_lowercase();
+/// Rewrites the target of each `[[link]]` and `[[link|alias]]` that `f` gives a new target for.
+fn map_links(text: &str, f: impl Fn(&str) -> Option<String>) -> String {
     let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(a) = rest.find("[[") {
-        out.push_str(&rest[..a]);
-        let after = &rest[a + 2..];
-        let Some(e) = after.find("]]") else {
-            out.push_str(&rest[a..]);
-            rest = "";
-            break;
-        };
-        let inner = &after[..e];
-        let (target, alias) = match inner.find('|') {
-            Some(k) => (&inner[..k], &inner[k..]),
-            None => (inner, ""),
-        };
-        if !inner.contains('\n') && target.to_lowercase() == old_l {
-            out.push_str("[[");
-            out.push_str(new);
-            out.push_str(alias);
-            out.push_str("]]");
-        } else {
-            out.push_str("[[");
-            out.push_str(inner);
-            out.push_str("]]");
-        }
-        rest = &after[e + 2..];
+    let mut at = 0;
+    for r in wiki_ranges(text) {
+        let inner = &text[r.clone()];
+        let Some(new) = f(&link_target(inner)) else { continue };
+        out.push_str(&text[at..r.start]);
+        out.push_str(&new);
+        out.push_str(split_link(inner).1);
+        at = r.end;
     }
-    out.push_str(rest);
+    out.push_str(&text[at..]);
     out
+}
+
+/// The notes whose links change when the note at `from` gets the path `to`, with their new
+/// text. `before` and `after` are the name lookups around the change. A link that pointed to the
+/// note still points to it: with the name, or with the path when the link had one or when
+/// another note takes the name. A link to another note with the same name stays as it is.
+pub fn relink(files: &BTreeMap<String, String>, before: &Names, after: &Names, from: &str, to: &str) -> Vec<(String, String)> {
+    let renamed = base(from) != base(to);
+    let name_finds_it = after.resolve(base(to)) == Some(to);
+    let new = |t: &str| {
+        if before.resolve(t) != Some(from) || (!renamed && after.resolve(t) == Some(to)) {
+            return None;
+        }
+        Some(if t.contains('/') || !name_finds_it { strip_md(to) } else { base(to) }.to_string())
+    };
+    files.iter().map(|(p, t)| (p, map_links(t, new), t)).filter(|(_, n, t)| n != *t).map(|(p, n, _)| (p.clone(), n)).collect()
 }
 
 // ---------- Preview blocks ----------
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Hash)]
 pub struct Item {
-    pub indent: usize,
+    pub level: usize,
     pub marker: String,
     pub task: bool,
     pub done: bool,
@@ -913,7 +861,7 @@ pub struct Item {
     pub line: usize,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Hash)]
 pub enum Block {
     /// A line of nothing but images.
     Image { line: usize, images: Vec<Img> },
@@ -933,8 +881,7 @@ fn is_list(l: &str) -> bool {
 }
 
 fn is_block_start(l: &str) -> bool {
-    let t = l.trim_start();
-    t.starts_with("```") || heading_line(l).is_some() || t.starts_with('>') || is_list(l) || is_hr(l) || image_line(l).is_some()
+    fence_open(l).is_some() || heading_line(l).is_some() || l.trim_start().starts_with('>') || is_list(l) || is_hr(l) || image_line(l).is_some()
 }
 
 /// The file types the preview shows as images, and that sync carries next to the notes.
@@ -946,7 +893,7 @@ pub fn is_image(path: &str) -> bool {
 }
 
 /// An image in a note: `![alt](src)`, or `![[name]]` as other Markdown apps write an embed.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Hash)]
 pub struct Img {
     pub alt: String,
     pub src: String,
@@ -987,30 +934,15 @@ pub fn image_at(s: &str) -> Option<(Img, usize)> {
     if alt.contains(['[', ']', '\n']) {
         return None;
     }
-    let after = &inner[close + 2..];
-    let end = if after.starts_with('<') { after.find(">)").map(|i| i + 1)? } else { after.find(')')? };
-    let src = image_src(&after[..end]);
+    let from = 2 + close + 2;
+    // A path with spaces is no Markdown address, but the picture shows all the same.
+    let (src, end) = link_dest(s, from).or_else(|| s[from..].find(')').map(|n| (s[from..from + n].trim().to_string(), from + n + 1)))?;
     if src.is_empty() {
         return None;
     }
-    Some((Img { alt: alt.to_string(), src, embed: false }, 2 + close + 2 + end + 1))
-}
-
-/// The path or URL of `![alt](…)`: without `<…>`, without a `"title"`, with `%20` and the
-/// other escapes decoded for paths.
-pub fn image_src(raw: &str) -> String {
-    let t = raw.trim();
-    if let Some(inner) = t.strip_prefix('<').and_then(|r| r.strip_suffix('>')) {
-        return inner.to_string();
-    }
-    let t = match t.find(" \"") {
-        Some(i) => &t[..i],
-        None => t,
-    };
-    if t.contains("://") {
-        return t.to_string();
-    }
-    percent_decode(t)
+    // A path can have `%20` and other escapes. A web address keeps them.
+    let src = if src.contains("://") { src } else { percent_decode(&src) };
+    Some((Img { alt: alt.to_string(), src, embed: false }, end))
 }
 
 fn percent_decode(s: &str) -> String {
@@ -1044,6 +976,30 @@ pub fn link_path(p: &str) -> String {
         }
     }
     out
+}
+
+/// One web address and nothing else.
+pub fn is_address(s: &str) -> bool {
+    (s.starts_with("https://") || s.starts_with("http://")) && s.len() > 8 && !s.chars().any(char::is_whitespace)
+}
+
+/// A web address for the `(…)` of a link. One that a link would cut short goes in `<…>`.
+pub fn address(url: &str) -> String {
+    if link_dest(&format!("{url})"), 0).is_some_and(|(u, end)| u == url && end == url.len() + 1) {
+        return url.to_string();
+    }
+    format!("<{}>", url.replace('\\', "%5C").replace('<', "%3C").replace('>', "%3E"))
+}
+
+/// A text for the `[…]` of a link. Brackets and a last backslash that would break the link get a
+/// backslash.
+pub fn link_text(t: &str) -> String {
+    let link = format!("[{t}](u)");
+    if inline_tokens(&link).first().is_some_and(|x| x.kind == Tok::Link && x.range.len() == link.len()) {
+        return t.to_string();
+    }
+    let end = if escaped(t.as_bytes(), t.len()) { "\\" } else { "" };
+    t.replace('[', "\\[").replace(']', "\\]") + end
 }
 
 /// `to` written relative to the folder `from_dir`, both relative to the notes folder, with
@@ -1098,135 +1054,166 @@ fn join_lines(lines: &[&str]) -> String {
 
 pub fn blocks(text: &str) -> Vec<Block> {
     let lines: Vec<&str> = text.split('\n').collect();
+    let kinds = line_kinds(&lines);
+    // The first line at or after `i` of another kind.
+    let end = |i: usize, kind: Line| i + kinds[i..].iter().take_while(|&&k| k == kind).count();
     let mut out = Vec::new();
     let mut i = 0;
     let mut hi = 0;
+    // The open numbered lists: the level, the mark after the number, and the last number. A list
+    // counts on from its first number, the way CommonMark does, so `1. 1. 1.` shows as 1, 2 and 3.
+    let mut lists: Vec<(usize, char, u64)> = Vec::new();
     while i < lines.len() {
         let ln = lines[i];
         let start = i;
-        if ln.trim().is_empty() {
-            i += 1;
-            continue;
+        i += 1;
+        // A blank line ends no list, and neither does a block that is indented under an item.
+        if !matches!(kinds[start], Line::Blank | Line::Item) {
+            lists.retain(|l| l.0 < level(ln));
         }
-        if ln.trim_start().starts_with("```") {
-            let mut buf = Vec::new();
-            i += 1;
-            while i < lines.len() && !lines[i].trim_start().starts_with("```") {
-                buf.push(lines[i]);
-                i += 1;
+        match kinds[start] {
+            Line::Blank => {}
+            Line::Fence => {
+                let to = end(i, Line::Code);
+                out.push(code_block(start, &lines[i..to], fence_open(ln)));
+                // The line after the code is its closing fence, or there is none.
+                i = to + 1;
             }
-            i += 1;
-            out.push(Block::Pre { line: start, text: buf.join("\n") });
-            continue;
-        }
-        if let Some((h, s)) = heading_line(ln) {
-            out.push(Block::Heading { line: start, level: h.min(3), index: hi, text: ln[s..].to_string() });
-            hi += 1;
-            i += 1;
-            continue;
-        }
-        if is_hr(ln) {
-            out.push(Block::Rule);
-            i += 1;
-            continue;
-        }
-        if let Some(images) = image_line(ln) {
-            out.push(Block::Image { line: start, images });
-            i += 1;
-            continue;
-        }
-        if ln.trim_start().starts_with('>') {
-            let mut buf = Vec::new();
-            while i < lines.len() && lines[i].trim_start().starts_with('>') {
-                let p = quote_prefix(lines[i]).unwrap_or(0);
-                buf.push(&lines[i][p..]);
-                i += 1;
+            Line::Heading => {
+                let Some((h, r)) = heading_line(ln) else { continue };
+                out.push(Block::Heading { line: start, level: h.min(3), index: hi, text: ln[r.clone()].to_string() });
+                // The outline leaves an empty heading out.
+                hi += usize::from(!r.is_empty());
             }
-            out.push(Block::Quote { line: start, text: join_lines(&buf) });
-            continue;
-        }
-        if is_list(ln) {
-            let mut items = Vec::new();
-            // The next number at each open level. A numbered list counts on from its first
-            // number, the way CommonMark does, so `1. 1. 1.` shows as 1, 2 and 3.
-            let mut levels: Vec<(usize, u64)> = Vec::new();
-            while i < lines.len() {
-                let Some(l) = list_line(lines[i]) else { break };
-                let raw = lines[i];
-                // A task box needs one or more spaces after it in the preview.
-                let (task, done, text_at) = match &l.task {
-                    Some(_) => (true, l.done, l.text + raw[l.text..].len() - raw[l.text..].trim_start().len()),
-                    None => (false, false, l.after),
-                };
-                let indent = raw[..l.indent].chars().map(|c| if c == '\t' { 2 } else { 1 }).sum();
-                let item_line = i;
-                let mut own = vec![&raw[text_at..]];
-                i += 1;
-                // Lines under an item that start no new block belong to the item, indented or not.
-                while i < lines.len() && !lines[i].trim().is_empty() && !is_block_start(lines[i]) && table_at(&lines, i).is_none() {
-                    own.push(lines[i]);
-                    i += 1;
-                }
-                while levels.last().is_some_and(|(d, _)| *d > indent) {
-                    levels.pop();
-                }
-                let marker = match l.number {
-                    Some((n, delim)) => {
-                        let shown = match levels.last_mut() {
-                            Some((d, next)) if *d == indent => {
-                                *next += 1;
-                                *next - 1
-                            }
-                            _ => {
-                                levels.push((indent, n + 1));
-                                n
-                            }
-                        };
-                        format!("{shown}{delim}")
-                    }
-                    None => {
-                        if levels.last().is_some_and(|(d, _)| *d == indent) {
-                            levels.pop();
+            Line::Rule => out.push(Block::Rule),
+            Line::Image => out.push(Block::Image { line: start, images: image_line(ln).unwrap_or_default() }),
+            Line::Quote => {
+                i = end(start, Line::Quote);
+                let own: Vec<&str> = lines[start..i].iter().map(|l| &l[quote_prefix(l).unwrap_or(0)..]).collect();
+                out.push(Block::Quote { line: start, text: join_lines(&own) });
+            }
+            Line::Item => {
+                let mut items = Vec::new();
+                let mut fence = None;
+                i = start;
+                while fence.is_none() && kinds.get(i) == Some(&Line::Item) {
+                    let raw = lines[i];
+                    let Some(l) = list_line(raw) else { break };
+                    let line = i;
+                    fence = item_fence(raw, &l);
+                    let to = end(i + 1, Line::More);
+                    let own: Vec<&str> = std::iter::once(if fence.is_some() { "" } else { &raw[l.text..] }).chain(lines[i + 1..to].iter().copied()).collect();
+                    i = to;
+                    let level = level(raw);
+                    // An item ends the deeper lists, and a list of another type at its own level.
+                    lists.retain(|x| x.0 < level || (x.0 == level && Some(x.1) == l.number.map(|n| n.1)));
+                    let marker = match l.number {
+                        Some((n, delim)) => {
+                            let shown = match lists.last_mut() {
+                                Some(x) if x.0 == level => {
+                                    x.2 += 1;
+                                    x.2
+                                }
+                                _ => {
+                                    lists.push((level, delim, n));
+                                    n
+                                }
+                            };
+                            format!("{shown}{delim}")
                         }
-                        raw[l.marker.clone()].to_string()
-                    }
-                };
-                items.push(Item { indent, marker, task, done, text: join_lines(&own), line: item_line });
+                        None => raw[l.marker.clone()].to_string(),
+                    };
+                    items.push(Item { level, marker, task: l.task.is_some(), done: l.done, text: join_lines(&own), line });
+                }
+                out.push(Block::List { line: start, items });
+                // The code block that starts after the marker of the last item.
+                if fence.is_some() {
+                    let to = end(i, Line::Code);
+                    out.push(code_block(i, &lines[i..to], fence));
+                    i = to + 1;
+                }
             }
-            out.push(Block::List { line: start, items });
-            continue;
-        }
-        if let Some(align) = table_at(&lines, i) {
-            let n = align.len();
-            let head = row_cells(ln, n);
-            i += 2;
-            let mut rows = Vec::new();
-            while table_row_at(&lines, i) {
-                rows.push(row_cells(lines[i], n));
-                i += 1;
+            Line::TableHead => {
+                let align = table_at(&lines, start).unwrap_or_default();
+                let n = align.len();
+                i = end(start + 2, Line::TableRow);
+                let rows = lines[start + 2..i].iter().map(|l| row_cells(l, n)).collect();
+                out.push(Block::Table { line: start, head: row_cells(ln, n), align, rows });
             }
-            out.push(Block::Table { line: start, align, head, rows });
-            continue;
+            // Every other line is text.
+            kind => {
+                i = end(start, kind);
+                out.push(Block::Para { line: start, text: join_lines(&lines[start..i]) });
+            }
         }
-        let mut buf = Vec::new();
-        // A table can start under the lines of a paragraph, as GitHub reads it.
-        while i < lines.len() && !lines[i].trim().is_empty() && (buf.is_empty() || (!is_block_start(lines[i]) && table_at(&lines, i).is_none())) {
-            buf.push(lines[i]);
-            i += 1;
-        }
-        out.push(Block::Para { line: start, text: join_lines(&buf) });
     }
     out
+}
+
+/// A code block without the indent of its fence.
+fn code_block(line: usize, code: &[&str], fence: Option<Fence>) -> Block {
+    let cols = fence.map_or(0, |f| f.indent);
+    Block::Pre { line, text: code.iter().map(|l| unindent(l, cols)).collect::<Vec<_>>().join("\n") }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn found(text: &str, q: &str) -> SearchResult {
+        search(&BTreeMap::from([("Notat.md".to_string(), text.to_string())]), q).pop().unwrap_or_else(|| panic!("{q} is not in {text}"))
+    }
+
+    #[test]
+    fn a_search_gives_the_place_of_each_match() {
+        let t = "# Blåbær\n\nEn 🙂 BLÅBÆR og blåbær.\nÅ";
+        let r = found(t, "blåbÆR");
+        let places: Vec<(usize, &str)> = r.hits.iter().map(|h| (h.line, &t[h.pos..h.pos + h.len])).collect();
+        assert_eq!(places, [(0, "Blåbær"), (2, "BLÅBÆR"), (2, "blåbær")]);
+        assert!(r.hits.iter().all(|h| t[..h.pos].rfind('\n').map_or(0, |i| i + 1) + h.col == h.pos));
+        assert_eq!((r.count, r.name_hit), (3, false));
+
+        let many = "a b ".repeat(40);
+        let r = found(&many, "A");
+        assert_eq!((r.hits.len(), r.count), (HITS, 40), "the first matches, and the number of all");
+        assert_eq!(found("ingenting", "NOTAT").count, 0, "a match in the name only");
+        let one = BTreeMap::from([("A.md".to_string(), "to\nlinjer".to_string())]);
+        for q in ["", "o\nl", "tre"] {
+            assert!(search(&one, q).is_empty(), "{q:?}");
+        }
+        assert!(search(&BTreeMap::from([("A.md".to_string(), format!("{} hemmelig", crate::lock::MAGIC))]), "hemmelig").is_empty(), "a locked note");
+    }
+
+    /// Some letters have another length in lower case. The places after them must still be right.
+    #[test]
+    fn a_search_finds_the_place_after_a_letter_that_changes_length() {
+        // The Kelvin sign, the Ångström sign, İ, ẞ and Ⱥ all change length. ẞ gets shorter and Ⱥ
+        // gets longer, so a line with both has the same length in lower case.
+        let letters = ["a", "å", "Å", "k", "\u{212A}", "\u{212B}", "İ", "ẞ", "ß", "Ⱥ", "i", "🙂", " ", "\n"];
+        let mut n: usize = 3;
+        for _ in 0..300 {
+            let t: String = (0..24)
+                .map(|_| {
+                    n = (n * 1_103_515_245 + 12_345) % (1 << 31);
+                    letters[(n >> 8) % letters.len()]
+                })
+                .collect();
+            for q in ["å", "\u{212B}", "k", "ß", "ẞ", "i", "Ⱥ", "aå"] {
+                let Some(r) = search(&BTreeMap::from([("N.md".to_string(), t.clone())]), q).pop() else { continue };
+                for h in &r.hits {
+                    let hit = &t[h.pos..h.pos + h.len];
+                    assert!(hit.to_lowercase().contains(&q.to_lowercase()), "{q:?} gives {hit:?} in {t:?}");
+                    assert_eq!(h.line, t[..h.pos].matches('\n').count());
+                }
+                assert_eq!(r.count, t.to_lowercase().matches(&q.to_lowercase()).count());
+            }
+        }
+    }
+
     #[test]
     fn tokens_follow_the_prototype_order() {
         let s = "See [[Ideas]] and **bold** with *em* and #tag, `code` ~~x~~ [a](b)";
-        let t: Vec<Tok> = inline_tokens(s).into_iter().map(|x| x.0).collect();
+        let t: Vec<Tok> = inline_tokens(s).into_iter().map(|x| x.kind).collect();
         assert_eq!(t, vec![Tok::Wiki, Tok::Bold, Tok::Italic, Tok::Tag, Tok::Code, Tok::Strike, Tok::Link]);
         assert!(inline_tokens("a#b").is_empty());
         assert!(inline_tokens("snake_case_name").is_empty());
@@ -1265,7 +1252,7 @@ mod tests {
         assert_eq!(renumbered("1. a\n\nText\n\n1. b", 4), "1. a\n\nText\n\n1. b");
         assert_eq!(renumbered("1. a\n# H\n1. b", 2), "1. a\n# H\n1. b");
         assert_eq!(renumbered("1. a\n- x\n1. b", 2), "1. a\n- x\n1. b");
-        assert_eq!(renumbered("Intro\n3. a\n3. b", 2), "Intro\n3. a\n4. b");
+        assert_eq!(renumbered("Intro\n\n3. a\n3. b", 3), "Intro\n\n3. a\n4. b");
         // A line that is no numbered item changes nothing.
         assert!(renumber("- a\n- b", 0).is_empty());
         assert!(renumber("text", 5).is_empty());
@@ -1279,6 +1266,7 @@ mod tests {
         };
         assert_eq!(markers("1. a\n2. b\n3. c\n2. d\n2. e\n3. f"), ["1.", "2.", "3.", "4.", "5.", "6."]);
         assert_eq!(markers("3) a\n1) b"), ["3)", "4)"]);
+        assert_eq!(markers("3. a\n1) b"), ["3.", "1)"]);
         assert_eq!(markers("1. a\n  1. x\n  1. y\n1. b\n  1. z"), ["1.", "1.", "2.", "2.", "1."]);
         assert_eq!(markers("1. a\n- b\n1. c"), ["1.", "-", "1."]);
     }
@@ -1289,9 +1277,37 @@ mod tests {
         assert_eq!(para_range("a\nb\n\nc", 0), (0, 1));
     }
 
+    /// A click on a link and the way it is drawn follow one rule, and so do the backlinks and a
+    /// new name of the note.
+    #[test]
+    fn a_link_finds_its_note_by_each_spelling() {
+        let links = "[[Plan.md]] [[What: now|x]] [[Turer/Hva nå?]] [[Hva nå?]] [[./plan]] [[/Plan\\|p]] [[/Hva nå?]]";
+        let old: BTreeMap<String, String> =
+            [("Plan.md", ""), ("What- now.md", ""), ("Turer/Hva nå_.md", ""), ("Links.md", links)].map(|(p, t)| (p.to_string(), t.to_string())).into();
+        let names = Names::build(&old);
+        for (link, note) in [(" plan ", "Plan.md"), ("Plan.md", "Plan.md"), ("What: now", "What- now.md"), ("Hva nå?", "Turer/Hva nå_.md"), ("turer/hva nå?", "Turer/Hva nå_.md"), ("/Plan", "Plan.md"), ("/turer/hva nå?", "Turer/Hva nå_.md")] {
+            assert_eq!(names.resolve(link), Some(note), "{link}");
+        }
+        // A `/` at the start means the notes folder, and `Hva nå_` is not there.
+        for link in ["Work/Hva nå?", "Hva", "", "/", "/Hva nå?"] {
+            assert_eq!(names.resolve(link), None, "{link}");
+        }
+        for (note, n) in [("Plan.md", 3), ("What- now.md", 1), ("Turer/Hva nå_.md", 2)] {
+            assert_eq!(backlinks(&old, note), [("Links.md".to_string(), n)], "{note}");
+        }
+        let mut new = old.clone();
+        let text = new.remove("Plan.md").unwrap();
+        new.insert("Goals.md".into(), text);
+        let out = relink(&new, &names, &Names::build(&new), "Plan.md", "Goals.md");
+        assert_eq!(out, [("Links.md".to_string(), "[[Goals]] [[What: now|x]] [[Turer/Hva nå?]] [[Hva nå?]] [[Goals]] [[Goals\\|p]] [[/Hva nå?]]".to_string())]);
+    }
+
     #[test]
     fn links_rewrite_with_alias() {
-        assert_eq!(rewrite_links("x [[Old|o]] [[old]] [[Other]]", "Old", "New"), "x [[New|o]] [[New]] [[Other]]");
+        let files = |name: &str| BTreeMap::from([(format!("{name}.md"), String::new()), ("A.md".into(), "x [[Old|o]] [[old]] [[Other]]".into())]);
+        let (old, new) = (files("Old"), files("New"));
+        let out = relink(&new, &Names::build(&old), &Names::build(&new), "Old.md", "New.md");
+        assert_eq!(out, [("A.md".to_string(), "x [[New|o]] [[New]] [[Other]]".to_string())]);
     }
 
     #[test]
@@ -1404,9 +1420,10 @@ mod table_tests {
 
     #[test]
     fn table_lines_match_blocks() {
-        use TableLine::*;
+        use Line::*;
         let t = "Text\n| a | b |\n| - | - |\n| 1 | 2 |\n\n```\n| x |\n|---|\n```\n| c |\n|:-:|";
-        assert_eq!(table_lines(t), [None, Some(Head), Some(Delim), Some(Row), None, None, None, None, None, Some(Head), Some(Delim)]);
+        let lines: Vec<&str> = t.split('\n').collect();
+        assert_eq!(line_kinds(&lines), [Text, TableHead, TableDelim, TableRow, Blank, Fence, Code, Code, Fence, TableHead, TableDelim]);
         assert_eq!(table_cells("| a | `b` |  |"), [2..3, 6..9, 13..13]);
         assert_eq!(table_pipes("| a \\| b |"), [0, 9]);
         assert_eq!(table_delim("|:--|--:|:-:|---|"), Some(vec![Align::Left, Align::Right, Align::Center, Align::Left]));

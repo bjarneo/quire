@@ -3,8 +3,10 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 fn yes() -> bool {
     true
@@ -29,7 +31,7 @@ pub struct Settings {
     pub continue_lists: bool,
     pub dim_focus: bool,
     pub typewriter: bool,
-    /// The formatting toolbar above the note, in source mode.
+    /// The formatting toolbar at the bottom of the note, in source mode.
     pub toolbar: bool,
     pub update_links: bool,
     pub new_folder: String,
@@ -140,19 +142,8 @@ impl Mcp {
 /// A random `qk_` token, 28 characters from an unambiguous alphabet.
 pub fn new_token() -> String {
     let a = b"abcdefghijkmnopqrstuvwxyz23456789";
-    let mut seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(7, |d| d.as_nanos() as u64);
-    seed ^= std::process::id() as u64;
-    let mut bytes = [0u8; 28];
-    if std::fs::File::open("/dev/urandom").and_then(|mut f| std::io::Read::read_exact(&mut f, &mut bytes)).is_err() {
-        for b in &mut bytes {
-            seed ^= seed << 13;
-            seed ^= seed >> 7;
-            seed ^= seed << 17;
-            *b = seed as u8;
-        }
-    }
     let mut t = String::from("qk_");
-    for b in bytes {
+    for b in crate::sync::crypto::random(28) {
         t.push(a[b as usize % a.len()] as char);
     }
     t
@@ -194,6 +185,19 @@ pub struct Persist {
     pub seeded: bool,
     /// The version that installed an update and restarted. The new version reads it once.
     pub updated_from: Option<String>,
+    #[serde(skip)]
+    known: Known,
+}
+
+/// The state as this copy of Quire last read or saved it. Two copies can run at the same time,
+/// and the difference from this one tells what changed here.
+#[derive(Clone, Debug, Default)]
+struct Known(Arc<Mutex<Value>>);
+
+impl PartialEq for Known {
+    fn eq(&self, _: &Known) -> bool {
+        true
+    }
 }
 
 impl Default for Persist {
@@ -208,6 +212,7 @@ impl Default for Persist {
             settings: Settings::default(),
             seeded: false,
             updated_from: None,
+            known: Known::default(),
         }
     }
 }
@@ -224,24 +229,84 @@ fn state_path() -> Option<PathBuf> {
 }
 
 pub fn load() -> Persist {
-    let Some(p) = state_path() else { return Persist::default() };
-    std::fs::read(&p).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    let p: Persist = state_path().and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    p.known.set(serde_json::to_value(&p).unwrap_or_default());
+    p
 }
 
-/// Writes the state file atomically, readable only by the user (it can hold sync keys).
+/// Renames a state file that Quire cannot read, before a save replaces it. The file can be the
+/// only place with a sync passphrase. Gives the new path.
+pub fn keep_unreadable() -> Option<PathBuf> {
+    let path = state_path()?;
+    let fine = match std::fs::read(&path) {
+        Ok(b) => serde_json::from_slice::<Persist>(&b).is_ok(),
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    };
+    if fine {
+        return None;
+    }
+    let kept = path.with_extension("json.bad");
+    std::fs::rename(&path, &kept).ok()?;
+    Some(kept)
+}
+
+/// Writes the state file, readable only by the user (it can hold sync keys). What another
+/// running copy of Quire changed in the file stays.
 pub fn save(p: &Persist) -> std::io::Result<()> {
     let Some(path) = state_path() else { return Ok(()) };
-    if let Some(d) = path.parent() {
-        std::fs::create_dir_all(d)?;
+    let ours = serde_json::to_value(p)?;
+    // A file that no Quire can read has nothing to keep (see `keep_unreadable`).
+    let disk = std::fs::read(&path).ok().filter(|b| serde_json::from_slice::<Persist>(b).is_ok()).and_then(|b| serde_json::from_slice(&b).ok());
+    let all = match &disk {
+        Some(disk) => merge(&p.known.get(), &ours, disk),
+        None => ours.clone(),
+    };
+    crate::vault::write_private(&path, &serde_json::to_vec_pretty(&all)?)?;
+    p.known.set(ours);
+    Ok(())
+}
+
+impl Known {
+    fn get(&self) -> Value {
+        self.0.lock().map_or(Value::Null, |v| v.clone())
     }
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec_pretty(p).unwrap_or_default())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+    fn set(&self, v: Value) {
+        if let Ok(mut k) = self.0.lock() {
+            *k = v;
+        }
     }
-    std::fs::rename(&tmp, &path)
+}
+
+/// The state with the changes of two copies of Quire: what changed here since `known`, and the
+/// rest as it is on disk. The value from here wins when both changed one value.
+fn merge(known: &Value, ours: &Value, disk: &Value) -> Value {
+    if ours == known {
+        return disk.clone();
+    }
+    match (ours, disk) {
+        (Value::Object(o), Value::Object(d)) => {
+            let mut out = serde_json::Map::new();
+            for k in o.keys().chain(d.keys().filter(|k| !o.contains_key(*k))) {
+                let was = known.get(k);
+                let v = match (o.get(k), d.get(k)) {
+                    (Some(o), Some(d)) => merge(was.unwrap_or(&Value::Null), o, d),
+                    // One copy has no value: it removed the value, or the other one added it.
+                    (Some(v), None) | (None, Some(v)) if was != Some(v) => v.clone(),
+                    _ => continue,
+                };
+                out.insert(k.clone(), v);
+            }
+            Value::Object(out)
+        }
+        // A list, such as the known folders, gets and loses items from both copies.
+        (Value::Array(o), Value::Array(d)) => {
+            let was = known.as_array().map_or(&[][..], Vec::as_slice);
+            let mut out: Vec<Value> = o.iter().filter(|v| d.contains(v) || !was.contains(v)).cloned().collect();
+            out.extend(d.iter().filter(|v| !o.contains(v) && !was.contains(v)).cloned());
+            Value::Array(out)
+        }
+        _ => ours.clone(),
+    }
 }
 
 /// `~/Documents`, or the XDG documents folder on Linux.

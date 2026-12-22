@@ -124,10 +124,11 @@ impl App {
         }
     }
 
-    /// Called after notes are saved: "On save" syncs a moment after typing stops.
+    /// Called after notes are saved: "On save" syncs a moment after typing stops. Notes are saved
+    /// during typing too, so each save starts the wait again.
     pub fn sync_after_save(&mut self) {
-        if self.settings().sync.when == "save" {
-            self.sync_soon(1.5);
+        if self.settings().sync.when == "save" && self.sync_ready() {
+            self.sync.at = Some(self.now.get() + 1.5);
         }
     }
 
@@ -146,7 +147,7 @@ impl App {
         }
         let (Some(r), Some(root)) = (self.remote(), self.vault.as_ref().map(|v| v.path.clone())) else { return };
         // Saved notes go to disk first, and the sync starts once the writer has caught up.
-        self.flush_notes_quiet();
+        self.send_unsaved();
         let done = self.writer.barrier();
         let device = super::device_name();
         let pins: std::collections::BTreeSet<String> = self.pinned.iter().cloned().collect();
@@ -155,16 +156,6 @@ impl App {
             let _ = done.recv_timeout(Duration::from_secs(10));
             super::run(&r, &root, &device, &pins)
         }));
-    }
-
-    /// Writes unsaved notes without asking for another sync.
-    fn flush_notes_quiet(&mut self) {
-        let Some(v) = &self.vault else { return };
-        for rel in std::mem::take(&mut self.dirty) {
-            if let Some(text) = v.files.get(&rel) {
-                self.writer.send(Op::Write { root: v.path.clone(), rel, text: text.clone() });
-            }
-        }
     }
 
     pub fn start_test(&mut self) {
@@ -245,7 +236,9 @@ impl App {
                 self.sync.last_tick = t;
                 changed = true;
             }
-            tx.wake_after(Duration::from_secs(30));
+            // Each frame asks for the same wake, at the next tick. A wake 30 seconds after each
+            // frame adds up, and the window never rests again.
+            tx.wake_after(Duration::from_secs_f64((self.sync.last_tick + 30.0 - t).max(0.0)));
         }
         changed
     }
@@ -253,7 +246,7 @@ impl App {
     /// Lays a sync's outcome over the open folder. A note that changed here while the sync ran
     /// keeps its new text, and the remote text comes in beside it as a conflict copy. A note
     /// another device deleted stays if it changed here. The next sync sends both up.
-    pub(super) fn apply_sync(&mut self, mut out: Outcome) {
+    pub(crate) fn apply_sync(&mut self, mut out: Outcome) {
         // A result for a folder that is no longer open is dropped. Its base is not saved, so the
         // next sync of that folder starts from the last good record.
         let Some(root) = self.vault.as_ref().map(|v| v.path.clone()) else { return };
@@ -279,18 +272,14 @@ impl App {
                 pl.path
             };
             let text = pl.text;
-            self.writer.send(Op::Write { root: root.clone(), rel: path.clone(), text: text.clone() });
+            self.writer.save(&root, &path, &text, Some(self.files().get(&path).cloned()));
             // An unlocked note opens the new sealed text with its key, or locks again.
             if self.unlocked.contains_key(&path) {
                 self.outside_locked_text(&path, text);
                 any = true;
                 continue;
             }
-            if let Some(e) = self.edits.get_mut(&path) {
-                let (a, b) = (e.anchor.min(text.len()), e.focus.min(text.len()));
-                e.replace_text(text.clone());
-                e.set_selection(a, b);
-            }
+            self.show_text(&path, &text);
             if let Some(v) = &mut self.vault {
                 if !v.files.contains_key(&path) {
                     v.born.insert(path.clone(), crate::app::now_ns());
@@ -391,6 +380,7 @@ impl App {
         }
         if any {
             self.rebuild_names_pub();
+            self.ensure_edit();
         }
     }
 
@@ -408,5 +398,25 @@ impl App {
             return Some(("sync failed".into(), false, true));
         }
         Some((sy.last_sync.map_or_else(|| "not synced yet".to_string(), |t| format!("synced {}", ago(t))), false, false))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_sync_waits_until_the_typing_stops() {
+        let mut w = crate::interaction_tests::open("sync-wait", (900.0, 600.0), &[("A.md", "a")]);
+        let due = w.act(|s, _| {
+            let sy = &mut s.persist.settings.sync;
+            (sy.provider, sy.connected, sy.when) = ("s3".into(), true, "save".into());
+            for t in [10.0, 10.5, 11.0, 11.5] {
+                s.now.set(t);
+                s.sync_after_save();
+            }
+            // No store is there, so no sync may start.
+            s.persist.settings.sync.provider = "none".into();
+            s.sync.at.take()
+        });
+        assert_eq!(due, Some(13.0));
     }
 }

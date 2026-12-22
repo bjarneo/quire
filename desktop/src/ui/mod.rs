@@ -1,6 +1,6 @@
 //! The window's view.
 
-mod editor;
+pub mod editor;
 mod lock;
 mod outline;
 mod palette;
@@ -86,6 +86,9 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         Screen::Welcome => root.child(welcome::welcome(v)),
         Screen::Vault => root.child(titlebar::titlebar(v)).child(editor::body(v)),
     };
+    if s.vault_menu && v.left_visible() {
+        root = root.child(sidebar::vault_menu(v));
+    }
     if s.tree_menu.is_some() {
         root = root.child(sidebar::tree_menu(v));
     }
@@ -112,13 +115,12 @@ fn preview_head(s: &App, cx: &mut Cx<App>) -> usize {
     if s.screen != Screen::Vault || s.mode != crate::app::Mode::Preview || !s.persist.right_open {
         return 0;
     }
-    let Some(top) = cx.window_layout("doc-scroll").map(|r| r[1]) else { return 0 };
+    let Some(line) = cx.window_layout_with("doc-scroll", |r| r[1] + 100.0) else { return 0 };
     let mut cur = 0;
     for (i, h) in crate::md::headings(s.active_text()).iter().enumerate() {
-        if let Some(r) = cx.window_layout(&format!("pv-{}", h.line)) {
-            if r[1] <= top + 100.0 {
-                cur = i;
-            }
+        // The view runs again when a heading passes the line, and not at each step of a scroll.
+        if cx.window_layout_with(&format!("pv-{}", h.line), move |r| r[1] <= line) == Some(true) {
+            cur = i;
         }
     }
     cur

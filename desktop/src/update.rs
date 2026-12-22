@@ -170,10 +170,20 @@ pub enum Restart {
 }
 
 impl Restart {
-    fn spawn(&self) -> std::io::Result<()> {
+    /// The new version gets no arguments. The state file has the folder that is open now, and the
+    /// one on the command line can be another folder.
+    fn command(&self) -> Command {
         match self {
-            Restart::Exe(exe) => Command::new(exe).args(std::env::args_os().skip(1)).stdin(std::process::Stdio::null()).spawn().map(|_| ()),
-            Restart::App(bundle) => Command::new("open").arg("-n").arg(bundle).spawn().map(|_| ()),
+            Restart::Exe(exe) => {
+                let mut c = Command::new(exe);
+                c.stdin(std::process::Stdio::null());
+                c
+            }
+            Restart::App(bundle) => {
+                let mut c = Command::new("open");
+                c.arg("-n").arg(bundle);
+                c
+            }
         }
     }
 }
@@ -193,12 +203,27 @@ fn target() -> Result<PathBuf, String> {
     Ok(place)
 }
 
+/// The name of a work folder, before the process id.
+const WORK: &str = ".quire-update-";
+
+/// Removes what is left of an update when Quire was closed before its end. A folder of today can
+/// belong to another copy of Quire that updates now.
+fn remove_old_work(dir: &Path) {
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let old = e.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|age| age > Duration::from_secs(24 * 3600)));
+        if old && e.file_name().to_string_lossy().starts_with(WORK) {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
+}
+
 /// Downloads `url` and puts the new version in place of `place`.
 pub fn apply_to(place: &Path, url: &str) -> Result<Restart, String> {
     let dir = place.parent().ok_or("Quire is in no folder.")?;
     // The work folder is next to the app, so a rename moves the new version in place.
-    let work = dir.join(format!(".quire-update-{}", std::process::id()));
+    let work = dir.join(format!("{WORK}{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&work);
+    remove_old_work(dir);
     std::fs::create_dir_all(&work).map_err(|e| format!("Quire could not make {}: {e}", work.display()))?;
     let r = apply_in(place, url, &work);
     let _ = std::fs::remove_dir_all(&work);
@@ -294,6 +319,15 @@ impl App {
         self.update.apply = Some(Job::spawn(self.waker.clone(), move || apply_to(&place.1, &place.0)));
     }
 
+    /// An open note whose text is not on the disk after a save. A restart loses that text.
+    fn not_saved(&self) -> Option<String> {
+        let root = &self.vault.as_ref()?.path;
+        // The app leaves out the byte order mark of a file, and the \r of its line ends.
+        let plain = |t: &str| t.trim_start_matches('\u{feff}').replace("\r\n", "\n");
+        let saved = |rel: &String, text: &String| std::fs::read_to_string(root.join(rel)).is_ok_and(|disk| plain(&disk) == plain(text));
+        self.edits.keys().find(|rel| self.files().get(*rel).is_some_and(|t| !saved(rel, t))).cloned()
+    }
+
     /// Picks up checks and updates, and starts the automatic check when it is due.
     pub fn poll_update(&mut self, t: f64, tx: &mut Tx) -> bool {
         let mut changed = false;
@@ -321,9 +355,13 @@ impl App {
                 Ok(restart) => {
                     self.persist.updated_from = Some(CURRENT.to_string());
                     self.flush_all();
-                    match restart.spawn() {
-                        Ok(()) => tx.close_window(),
-                        Err(e) => self.notice = Some(format!("Quire is updated. Start it again to use the new version. ({e})")),
+                    if let Some(rel) = self.not_saved() {
+                        self.notice = Some(format!("Quire is updated, but it did not restart, because it could not save {rel}."));
+                    } else {
+                        match restart.command().spawn() {
+                            Ok(_) => tx.close_window(),
+                            Err(e) => self.notice = Some(format!("Quire is updated. Start it again to use the new version. ({e})")),
+                        }
                     }
                 }
                 Err(e) => {
@@ -380,12 +418,149 @@ mod tests {
         assert!(parse_release("<html>", |_| None).is_err());
     }
 
+    /// With a filter, `cargo test` gives this program an argument that must not go on.
+    #[test]
+    fn the_new_version_starts_without_the_old_arguments() {
+        assert_eq!(Restart::Exe("/opt/quire".into()).command().get_args().count(), 0);
+    }
+
     #[test]
     fn places() {
         assert_eq!(bundle_of(Path::new("/Applications/Quire.app/Contents/MacOS/quire")), Some(PathBuf::from("/Applications/Quire.app")));
         assert_eq!(bundle_of(Path::new("/usr/local/bin/quire")), None);
         assert!(is_dev_build(Path::new("/home/a/quire/desktop/target/release/quire")));
         assert!(!is_dev_build(Path::new("/home/a/.local/bin/quire")));
+    }
+
+    /// The disk can be full, or the folder can be gone.
+    #[test]
+    fn a_note_that_cannot_be_saved_stops_the_restart() {
+        let (_env, home) = crate::mcp_tests::home("restart");
+        let (notes, away) = (home.0.join("notes"), home.0.join("away"));
+        std::fs::create_dir(&notes).unwrap();
+        std::fs::write(notes.join("Ideas.md"), "Old words.").unwrap();
+        // The restart fails here, because there is no such program. The message tells that it ran.
+        let update = |s: &mut App, tx: &mut Tx| {
+            s.update.apply = Some(Job::spawn(None, || Ok(Restart::Exe("/no/such/quire".into()))));
+            while s.update.applying() {
+                std::thread::sleep(Duration::from_millis(1));
+                s.poll_update(0.0, tx);
+            }
+            s.notice.take().unwrap()
+        };
+        crate::mcp_tests::app().update(|s, tx| {
+            s.settings_mut().check_updates = false;
+            s.open_vault(notes.clone(), tx);
+            s.open_file("Ideas.md", None, tx);
+            std::fs::rename(&notes, &away).unwrap();
+            std::fs::write(&notes, "").unwrap();
+            s.set_text("Ideas.md", "New words.".into());
+            s.flush_notes();
+            let m = update(s, tx);
+            assert_eq!(m, "Quire is updated, but it did not restart, because it could not save Ideas.md.");
+
+            std::fs::remove_file(&notes).unwrap();
+            std::fs::rename(&away, &notes).unwrap();
+            s.set_text("Ideas.md", "New words, saved.".into());
+            let m = update(s, tx);
+            assert!(m.contains("Start it again"), "{m}");
+        });
+        assert_eq!(std::fs::read_to_string(notes.join("Ideas.md")).unwrap(), "New words, saved.");
+    }
+
+    /// A scratch folder with an old "quire" in it. The folder goes away with the value.
+    #[cfg(target_os = "linux")]
+    struct Installed(PathBuf);
+
+    #[cfg(target_os = "linux")]
+    impl Drop for Installed {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    impl Installed {
+        fn new(name: &str) -> Installed {
+            let dir = std::env::temp_dir().join(format!("quire-update-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("quire"), "old").unwrap();
+            Installed(dir)
+        }
+
+        /// Updates from a release file with this binary in it. The server sends `part` of the file.
+        fn update(&self, binary: &str, part: impl Fn(Vec<u8>) -> Vec<u8>) -> Result<Restart, String> {
+            use std::io::Write;
+            use std::os::unix::fs::PermissionsExt;
+            let src = std::env::temp_dir().join(format!("{}-src", self.0.file_name().unwrap().to_string_lossy()));
+            std::fs::create_dir_all(src.join("quire-9.9.9-linux-x86_64")).unwrap();
+            let exe = src.join("quire-9.9.9-linux-x86_64/quire");
+            std::fs::write(&exe, binary).unwrap();
+            std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let tar = Command::new("tar").arg("-czf").arg(src.join("a.tar.gz")).arg("-C").arg(&src).arg("quire-9.9.9-linux-x86_64").status().unwrap();
+            assert!(tar.success());
+            let file = std::fs::read(src.join("a.tar.gz")).unwrap();
+            let _ = std::fs::remove_dir_all(&src);
+            let l = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let url = format!("http://{}/quire-9.9.9-linux-x86_64.tar.gz", l.local_addr().unwrap());
+            let server = std::thread::spawn({
+                let (len, sent) = (file.len(), part(file));
+                move || {
+                    let (mut s, _) = l.accept().unwrap();
+                    let _ = s.read(&mut [0u8; 4096]);
+                    let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {len}\r\n\r\n");
+                    let _ = s.write_all(&sent);
+                }
+            });
+            let r = apply_to(&self.0.join("quire"), &url);
+            server.join().unwrap();
+            let left: Vec<_> = std::fs::read_dir(&self.0).unwrap().map(|e| e.unwrap().file_name()).collect();
+            assert_eq!(left, ["quire"], "nothing else is left");
+            r
+        }
+
+        fn binary(&self) -> String {
+            std::fs::read_to_string(self.0.join("quire")).unwrap()
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_update_puts_the_new_version_in_place() {
+        let new = "#!/bin/sh\necho Quire, new\n";
+        let q = Installed::new("whole");
+        q.update(new, |f| f).unwrap();
+        assert_eq!(q.binary(), new);
+        run(&mut Command::new(q.0.join("quire"))).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_broken_download_keeps_the_old_version() {
+        let new = "#!/bin/sh\necho Quire, new\n";
+        let q = Installed::new("broken");
+        q.update(new, |f| f[..f.len() / 2].to_vec()).unwrap_err();
+        q.update(new, |f| vec![b'x'; f.len()]).unwrap_err();
+        q.update("#!/bin/sh\necho Another program\n", |f| f).unwrap_err();
+        q.update("#!/bin/sh\necho Quire, new\nexit 1\n", |f| f).unwrap_err();
+        q.update("not a program", |f| f).unwrap_err();
+        assert_eq!(q.binary(), "old");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_update_removes_the_rest_of_an_older_one() {
+        let q = Installed::new("rest");
+        let rest = q.0.join(".quire-update-1");
+        std::fs::create_dir(&rest).unwrap();
+        std::fs::write(rest.join("quire.tar.gz"), "half").unwrap();
+        remove_old_work(&q.0);
+        assert!(rest.exists(), "another copy can update now");
+        let days = std::time::SystemTime::now() - Duration::from_secs(2 * 24 * 3600);
+        std::fs::File::open(&rest).unwrap().set_modified(days).unwrap();
+        // `update` checks that only the binary is in the folder.
+        q.update("#!/bin/sh\necho Quire, new\n", |f| f).unwrap();
     }
 
     /// Downloads the latest Linux release and puts it in place of a copy of this binary in a

@@ -9,6 +9,9 @@ use crate::keys::k;
 use crate::md;
 use crate::theme::{mono, sans};
 
+/// The width of a tab when there is room for all of them.
+const TAB_W: f32 = 190.0;
+
 pub fn titlebar(v: V) -> El {
     if v.focus() { focus_bar(v) } else { bar(v) }
 }
@@ -33,10 +36,14 @@ fn bar(v: V) -> El {
     let mut tabs = row().key("tabs").grow(1.0).min_w(0.0).h(42.0).items_end().gap(2.0).pl(if left_visible { 0.0 } else { 6.0 }).pr(4.0).clip_rounded(0.0).offset(0.0, 1.0);
     let open: Vec<&String> = s.tabs.iter().filter(|t| s.files().contains_key(*t)).collect();
     let active = open.iter().position(|t| s.active.as_ref() == Some(*t));
-    for (i, path) in open.iter().enumerate() {
-        // A short line parts two tabs that both rest. The active tab has its own border.
-        let line = i + 1 < open.len() && active != Some(i) && active != Some(i + 1);
-        tabs = tabs.child(tab(v, path, line));
+    // A short line parts two tabs that both rest. The active tab has its own border.
+    let line = |i: usize| i + 1 < open.len() && active != Some(i) && active != Some(i + 1);
+    if !open.is_empty() {
+        // The strip is as wide as its tabs at full width, or as the bar allows. The tabs share
+        // that width, and when each has its least width the strip scrolls sideways.
+        let full = open.len() as f32 * (TAB_W + 2.0) - 2.0;
+        let all = row().key("tab-row").h(42.0).items_end().gap(2.0).children(open.iter().enumerate().map(|(i, path)| tab(v, path, line(i))));
+        tabs = tabs.child(row().key("tab-strip").w(full).shrink().min_w(0.0).h(42.0).scroll_x().child(all));
     }
     tabs = tabs.child(icon_button(p, "new-tab", &PLUS, 12.0, "New note").help_keys([k(&["Mod", "N"])]).mb(4.75).ml(2.0).on_press_tx(|s: &mut App, tx| s.new_note(None, tx)));
 
@@ -57,6 +64,7 @@ fn bar(v: V) -> El {
         .h(42.0)
         .w_full()
         .window_drag()
+        .preserve_focus_on_press(true)
         .paint_order(3)
         .child(left)
         .child(tabs)
@@ -96,9 +104,9 @@ fn tab(v: V, path: &str, line: bool) -> El {
     let mut t = row()
         .key(key)
         .h(38.0)
-        .w(190.0)
-        .shrink()
-        .min_w(72.0)
+        .w(72.0)
+        .grow(1.0)
+        .max_w(TAB_W)
         .pl(14.0)
         .pr(6.0)
         .gap(6.0)
@@ -113,9 +121,12 @@ fn tab(v: V, path: &str, line: bool) -> El {
         .no_window_drag()
         .on_press_tx(move |s: &mut App, tx| {
             if tx.button() == PointerButton::Middle {
-                s.close_tab(&open_path);
+                s.press_close_tab(&open_path, tx);
             } else if s.active.as_deref() != Some(open_path.as_str()) {
                 s.open_file(&open_path, None, tx);
+            } else {
+                // The press took the keys from the note or from its name field.
+                s.commit_rename(tx);
             }
         });
     if !on {
@@ -131,9 +142,10 @@ fn tab(v: V, path: &str, line: bool) -> El {
         .radius(5.0)
         .hover(p.hover)
         .hover_group()
+        .role("button")
         .label("Close")
         .help("Close")
-        .on_press(move |s: &mut App| s.close_tab(&close_path))
+        .on_press_tx(move |s: &mut App, tx| s.press_close_tab(&close_path, tx))
         .child(icon(&CLOSE, 8.0).color(p.mute).group_color(p.ink));
     // Only the active tab shows its close button at rest, so the name of another tab has the
     // whole width. On hover the button covers the end of that name.
@@ -142,7 +154,6 @@ fn tab(v: V, path: &str, line: bool) -> El {
     } else {
         let cover = p.side_hover();
         let end = row()
-            .key("end")
             .pin(None, Some(0.0), Some(0.0), Some(0.0))
             .w(44.0)
             .pr(6.0)

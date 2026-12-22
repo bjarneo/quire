@@ -14,10 +14,7 @@ impl App {
         }
         u.text = text;
         let sealed = lock::seal(&u.key, &u.text);
-        if let Some(v) = &mut self.vault {
-            v.files.insert(rel.to_string(), sealed);
-        }
-        self.mark_dirty_pub(rel);
+        self.change(rel, sealed);
     }
 
     /// An unlocked note changed outside the app, through sync or another app. The new text
@@ -37,16 +34,14 @@ impl App {
                     u.text = plain.clone();
                 }
                 if let Some(e) = self.edits.get_mut(rel) {
-                    let (a, b) = (e.anchor.min(plain.len()), e.focus.min(plain.len()));
-                    e.replace_text(plain);
-                    e.set_selection(a, b);
+                    crate::app::put_text(e, &plain);
                 }
             }
             // The password was removed elsewhere: the note is plain now.
             Ok(None) => {
                 self.unlocked.remove(rel);
                 if let Some(e) = self.edits.get_mut(rel) {
-                    e.replace_text(text);
+                    crate::app::put_text(e, &text);
                 }
             }
             Err(_) => {
@@ -54,6 +49,15 @@ impl App {
                 self.edits.remove(rel);
                 self.notice = Some(format!("{} has another password now. Unlock it again.", crate::md::base(rel)));
             }
+        }
+    }
+
+    /// Drops the lock dialog and the typed passwords. They belong to the note that was active.
+    pub(crate) fn forget_passwords(&mut self) {
+        self.lock_dialog = None;
+        self.unlock_error = None;
+        for k in ["lock-pass", "lock-repeat", "unlock-pass"] {
+            self.fields.remove(k);
         }
     }
 
@@ -71,6 +75,12 @@ impl App {
         self.fields.remove("lock-repeat");
         self.lock_dialog = Some(String::new());
         tx.focus("lock-pass", false);
+    }
+
+    /// Closes the dialog without a lock. The typed passwords leave memory.
+    pub fn cancel_lock(&mut self, tx: &mut Tx) {
+        self.forget_passwords();
+        self.focus_editor(tx);
     }
 
     /// Locks the active note with the password in the dialog.
@@ -91,9 +101,10 @@ impl App {
         self.lock_dialog = None;
         self.fields.remove("lock-pass");
         self.fields.remove("lock-repeat");
+        let sealed = lock::seal(&key, &text);
         // The note stays open after the lock. It locks when its tab closes or with "Lock now".
-        self.unlocked.insert(a.clone(), Unlocked { key, text: String::new() });
-        self.store_unlocked(&a, text);
+        self.unlocked.insert(a.clone(), Unlocked { key, text });
+        self.change(&a, sealed);
         self.flush_notes();
         self.focus_editor(tx);
     }
@@ -133,10 +144,7 @@ impl App {
     pub fn remove_password(&mut self, tx: &mut Tx) {
         let Some(a) = self.active.clone() else { return };
         let Some(u) = self.unlocked.remove(&a) else { return };
-        if let Some(v) = &mut self.vault {
-            v.files.insert(a.clone(), u.text);
-        }
-        self.mark_dirty_pub(&a);
+        self.change(&a, u.text);
         self.flush_notes();
         self.rebuild_names_pub();
         if self.mode == Mode::Source {

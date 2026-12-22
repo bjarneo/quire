@@ -43,7 +43,7 @@ pub fn welcome(v: V) -> El {
         None => col()
             .key("actions")
             .gap(8.0)
-            .child(card(v, "create", &FOLDER_PLUS, "Create a new folder", "Start an empty notebook anywhere on your disk.", |s, tx| {
+            .child(card(v, "create", &FOLDER_PLUS, "Create a new folder", "Start with an empty folder in your documents.", |s, tx| {
                 let mut e = rune::TextEdit::new("");
                 e.focused = true;
                 s.creating = Some(e);
@@ -73,7 +73,7 @@ pub fn welcome(v: V) -> El {
                                 .color(p.ink)
                                 .placeholder("My notes", p.mute)
                                 .caret(p.ink, p.sel)
-                                .on_edit(|s: &mut App| s.creating.get_or_insert_with(|| rune::TextEdit::new("")))
+                                .on_edit(|s: &mut App| s.creating.as_mut().unwrap_or(&mut s.closed_field))
                                 .on_submit(|s: &mut App, tx| s.create_vault(tx)),
                         ),
                 )

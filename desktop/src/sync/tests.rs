@@ -70,8 +70,69 @@ impl Device {
     }
 }
 
+impl Drop for Device {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+        let _ = std::fs::remove_file(self.root.with_extension("base.json"));
+    }
+}
+
 fn remote(encrypt: bool) -> Remote {
     Remote { provider: "mem".into(), cfg: BTreeMap::new(), prefix: String::new(), encrypt, pass: "a long enough passphrase".into() }
+}
+
+/// A note that another app saved in another encoding, and a folder without read permission, are
+/// not deleted notes.
+#[cfg(unix)]
+#[test]
+fn what_quire_cannot_read_stays_on_the_store() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut bucket = Mem::default();
+    let r = remote(false);
+    let (laptop, phone) = (Device::new("unread", "laptop"), Device::new("unread", "phone"));
+    for (p, t) in [("A.md", "a"), ("B.md", "blå"), ("Work/C.md", "c"), ("Work/Deep/D.md", "d"), ("Work/cat.png", "png")] {
+        laptop.write(p, t);
+    }
+    laptop.sync(&mut bucket, &r);
+    phone.sync(&mut bucket, &r);
+    let mode = |m| std::fs::set_permissions(laptop.root.join("Work"), std::fs::Permissions::from_mode(m)).unwrap();
+    std::fs::write(laptop.root.join("B.md"), b"bl\xe5").unwrap();
+    mode(0o000);
+    // Root reads every folder, so there the second half has no meaning.
+    let closed = std::fs::read_dir(laptop.root.join("Work")).is_err();
+    laptop.write("A.md", "a new");
+    let out = laptop.sync(&mut bucket, &r);
+    assert_eq!((out.uploaded, out.deleted_remote, out.mkdirs.len()), (1, 0, 0));
+    phone.sync(&mut bucket, &r);
+    mode(0o755);
+    assert_eq!((phone.read("A.md").as_deref(), phone.read("B.md").as_deref()), (Some("a new"), Some("blå")));
+    for p in ["Work/C.md", "Work/Deep/D.md", "Work/cat.png"] {
+        assert!(phone.root.join(p).exists(), "{p}, closed: {closed}");
+    }
+    // The next sync knows the notes again, and a real delete goes on.
+    laptop.write("B.md", "blå igjen");
+    std::fs::remove_file(laptop.root.join("Work/C.md")).unwrap();
+    let out = laptop.sync(&mut bucket, &r);
+    assert_eq!((out.uploaded, out.deleted_remote, out.pulls.len()), (1, 1, 0));
+    phone.sync(&mut bucket, &r);
+    assert_eq!((phone.read("B.md").as_deref(), phone.read("Work/C.md")), (Some("blå igjen"), None));
+}
+
+/// The folder of a drive that is away is there, and it is empty.
+#[test]
+fn an_empty_folder_deletes_nothing() {
+    let mut bucket = Mem::default();
+    let r = remote(false);
+    let laptop = Device::new("away", "laptop");
+    laptop.write("A.md", "a");
+    laptop.sync(&mut bucket, &r);
+    std::fs::remove_file(laptop.root.join("A.md")).unwrap();
+    let e = run_with(&bucket, &r, &laptop.root, laptop.name, &laptop.base).err().unwrap();
+    assert!(e.starts_with("The notes folder is empty."), "{e}");
+    assert!(bucket.0.lock().unwrap().contains_key("A.md"));
+    // After a delete in Quire there is a trash folder, so the last note can go.
+    std::fs::create_dir(laptop.root.join(".trash")).unwrap();
+    assert_eq!(laptop.sync(&mut bucket, &r).deleted_remote, 1);
 }
 
 fn two_devices(encrypt: bool, tag: &str) {
@@ -168,9 +229,11 @@ fn s3_server(secret: &'static str) -> (String, Objects) {
 }
 
 /// `s3_server` that answers 504 to every `fail_every`-th request (0 never, 1 always), as a
-/// gateway in front of a busy store does.
+/// gateway in front of a busy store does. The next try of the same request gets through, because
+/// many requests run at the same time and one of them could else get each 504.
 fn s3_server_failing(secret: &'static str, fail_every: usize) -> (String, Objects) {
     let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let dropped: Arc<Mutex<BTreeSet<String>>> = Arc::default();
     use std::io::{BufRead, BufReader, Read, Write};
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", l.local_addr().unwrap());
@@ -179,7 +242,7 @@ fn s3_server_failing(secret: &'static str, fail_every: usize) -> (String, Object
     std::thread::spawn(move || {
         for stream in l.incoming().flatten() {
             let objects = o2.clone();
-            let count = count.clone();
+            let (count, dropped) = (count.clone(), dropped.clone());
             std::thread::spawn(move || {
                 let mut w = stream.try_clone().unwrap();
                 let mut r = BufReader::new(stream);
@@ -212,7 +275,13 @@ fn s3_server_failing(secret: &'static str, fail_every: usize) -> (String, Object
                     let s = sign::SigV4 { access: "test", secret, region: &region, service: "s3" };
                     let want = s.authorization(&method, &path, "", &signed, &h("x-amz-content-sha256"), &date, &date[..8.min(date.len())]);
                     let n = count.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
-                    let (code, out): (u16, Vec<u8>) = if fail_every > 0 && n % fail_every == 0 {
+                    let request = format!("{method} {path}");
+                    let retried = dropped.lock().unwrap().remove(&request);
+                    let fails = fail_every == 1 || (fail_every > 0 && n % fail_every == 0 && !retried);
+                    if fails {
+                        dropped.lock().unwrap().insert(request);
+                    }
+                    let (code, out): (u16, Vec<u8>) = if fails {
                         (504, b"<html><body><h1>504 Gateway Time-out</h1></body></html>".to_vec())
                     } else if auth != want || h("x-amz-content-sha256") != sign::sha256_hex(&body) {
                         (403, b"<Error><Code>SignatureDoesNotMatch</Code></Error>".to_vec())
@@ -361,6 +430,8 @@ fn two_apps_sync_through_s3() {
         let p = p.to_string();
         rt.update_if(|s, _| {
             out = s.files().get(&p).cloned();
+            // What a sync changes also reaches the tags and the links that the panels keep.
+            s.vault.as_ref().unwrap().files.assert_not_stale();
             false
         });
         out
@@ -467,18 +538,24 @@ fn an_unsaved_base_loses_no_remote_edit() {
     assert_eq!(laptop.read("A.md").as_deref(), Some("two"));
 }
 
-/// A read-only check against the store in a real settings file, with timings:
+/// The remote in the settings file that `QUIRE_LIVE_STATE` names. `QUIRE_LIVE_FOLDER` names the
+/// remote folder, such as `quire/Notes/`. Without it, the first one in the settings counts.
+fn live_remote() -> Option<Remote> {
+    let path = std::env::var("QUIRE_LIVE_STATE").ok()?;
+    let state: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let sy: crate::store::Sync = serde_json::from_value(state["settings"]["sync"].clone()).unwrap();
+    let folder = std::env::var("QUIRE_LIVE_FOLDER").ok().or_else(|| sy.folders.values().next().cloned()).unwrap_or_else(|| "quire/notes/".into());
+    let cfg = sy.cfg.get(&sy.provider).cloned().unwrap_or_default();
+    Some(Remote { provider: sy.provider, cfg, prefix: clean_prefix(&folder), encrypt: sy.encrypt, pass: sy.pass })
+}
+
+/// A check against the store in a real settings file, with timings. It writes a probe object and
+/// deletes it again:
 /// `QUIRE_LIVE_STATE=~/.config/quire/state.json cargo test live_store_check -- --ignored --nocapture`.
 #[test]
 #[ignore]
 fn live_store_check() {
-    let Ok(path) = std::env::var("QUIRE_LIVE_STATE") else { return };
-    let state: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-    let sy = &state["settings"]["sync"];
-    let provider = sy["provider"].as_str().unwrap_or("none").to_string();
-    let cfg: BTreeMap<String, String> = sy["cfg"][&provider].as_object().unwrap().iter().map(|(k, v)| (k.clone(), v.as_str().unwrap_or("").to_string())).collect();
-    let prefix = clean_prefix(cfg.get("prefix").map_or("quire/notes/", |s| s.as_str()));
-    let r = Remote { provider, cfg, prefix, encrypt: sy["encrypt"].as_bool().unwrap_or(false), pass: sy["pass"].as_str().unwrap_or("").to_string() };
+    let Some(r) = live_remote() else { return };
     let store = open_store(&r).unwrap();
     for key in [".quire/format.json", ".quire/manifest.json", ".quire/manifest.json", "missing-object.md"] {
         let t = std::time::Instant::now();
@@ -497,13 +574,7 @@ fn live_store_check() {
 #[test]
 #[ignore]
 fn live_manifest_summary() {
-    let Ok(path) = std::env::var("QUIRE_LIVE_STATE") else { return };
-    let state: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-    let sy = &state["settings"]["sync"];
-    let provider = sy["provider"].as_str().unwrap_or("none").to_string();
-    let cfg: BTreeMap<String, String> = sy["cfg"][&provider].as_object().unwrap().iter().map(|(k, v)| (k.clone(), v.as_str().unwrap_or("").to_string())).collect();
-    let prefix = clean_prefix(cfg.get("prefix").map_or("quire/notes/", |s| s.as_str()));
-    let r = Remote { provider, cfg, prefix, encrypt: sy["encrypt"].as_bool().unwrap_or(false), pass: sy["pass"].as_str().unwrap_or("").to_string() };
+    let Some(r) = live_remote() else { return };
     let store = open_store(&r).unwrap();
     let keys = open_format(store.as_ref(), &r, false).unwrap();
     let m = read_manifest(store.as_ref(), &keys).unwrap();
@@ -527,13 +598,7 @@ fn live_manifest_summary() {
 #[test]
 #[ignore]
 fn live_burst() {
-    let Ok(path) = std::env::var("QUIRE_LIVE_STATE") else { return };
-    let state: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-    let sy = &state["settings"]["sync"];
-    let provider = sy["provider"].as_str().unwrap_or("none").to_string();
-    let cfg: BTreeMap<String, String> = sy["cfg"][&provider].as_object().unwrap().iter().map(|(k, v)| (k.clone(), v.as_str().unwrap_or("").to_string())).collect();
-    let prefix = clean_prefix(cfg.get("prefix").map_or("quire/notes/", |s| s.as_str()));
-    let r = Remote { provider, cfg, prefix, encrypt: sy["encrypt"].as_bool().unwrap_or(false), pass: sy["pass"].as_str().unwrap_or("").to_string() };
+    let Some(r) = live_remote() else { return };
     let store = open_store(&r).unwrap();
     let keys = open_format(store.as_ref(), &r, false).unwrap();
     let m = read_manifest(store.as_ref(), &keys).unwrap();
@@ -543,6 +608,23 @@ fn live_burst() {
     match got {
         Ok(v) => println!("{} objects in {:.1} s, {WORKERS} at a time | ok {} | missing {}", v.len(), t.elapsed().as_secs_f64(), v.iter().filter(|b| b.is_some()).count(), v.iter().filter(|b| b.is_none()).count()),
         Err(e) => println!("failed after {:.1} s: {e}", t.elapsed().as_secs_f64()),
+    }
+}
+
+/// A disk takes 255 bytes for a name, and the longest note name gets a conflict copy too.
+#[test]
+fn a_conflict_copy_has_a_name_that_a_disk_takes() {
+    let none = BTreeSet::new();
+    assert_eq!(conflict_path("A/Plan.md", "laptop", &none), "A/Plan (conflict laptop).md");
+    assert_eq!(conflict_path("cat.png", "laptop", &set(&["cat (conflict laptop).png"])), "cat (conflict laptop 2).png");
+    for (long, device) in [("å".repeat(126), "laptop".to_string()), ("🙂".repeat(63), "å".repeat(200)), ("a".repeat(252), "x".repeat(64))] {
+        let mut taken = BTreeSet::new();
+        for _ in 0..12 {
+            let c = conflict_path(&format!("Mål/{long}.md"), &device, &taken);
+            let name = c.strip_prefix("Mål/").unwrap();
+            assert!(name.len() <= 255 && name.len() > 200 && name.ends_with(").md"), "{} bytes: {name}", name.len());
+            assert!(taken.insert(c), "each copy has its own name");
+        }
     }
 }
 

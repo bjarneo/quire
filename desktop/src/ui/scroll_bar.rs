@@ -172,6 +172,7 @@ fn area(v: V, key: &'static str, viewport: El) -> El {
                 .live_rect(&bar.track)
                 .live_opacity(bar.opacity.smooth(fade).rest(Spring::new(0.3, 0.0)))
                 .cursor(Cursor::Default)
+                .preserve_focus_on_press(true)
                 .on_hover_change(move |_: &mut App, inside, tx| {
                     tx.live_only();
                     track.on_track.set(inside);

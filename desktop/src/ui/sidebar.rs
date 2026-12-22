@@ -1,8 +1,9 @@
 //! The left sidebar: the folder menu, files, search and tags.
 
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
-use rune::{Color, El, ScrollSpec, Span, col, el, icon, rich, row, text, text_input};
+use rune::{Color, El, GrowthSpec, ScrollSpec, Span, col, el, icon, rich, row, text, text_input};
 
 use super::V;
 use super::scroll_bar::scroll_area;
@@ -10,8 +11,8 @@ use super::widgets::{CHEVRON_DOWN, CHEVRON_RIGHT, CLOSE, FOLDER, FOLDER_OPEN, FO
 use crate::folders::{MenuOn, row_key};
 use crate::app::{App, Panel, Sel};
 use crate::keys::k;
-use crate::md;
-use crate::theme::{self, mono, sans};
+use crate::md::{self, Hit, SearchResult};
+use crate::theme::{self, Pal, mono, sans};
 
 pub fn sidebar(v: V) -> El {
     let p = v.p;
@@ -72,6 +73,7 @@ pub fn sidebar(v: V) -> El {
                 .hover(p.hover)
                 .press(p.act)
                 .hover_group()
+                .role("button")
                 .label("New folder")
                 .help("New folder")
                 .on_press_tx(|s: &mut App, tx| s.start_new_folder("", tx))
@@ -83,7 +85,11 @@ pub fn sidebar(v: V) -> El {
         Panel::Search => search_panel(v),
         Panel::Tags => tags_panel(v),
     };
-    let list = scroll_area(v, "side-scroll", col().scroll(ScrollSpec { stick_bottom: false }).scroll_edge_fade(20.0).scroll_margin(20.0).child(col().key("side-list").w_full().pb(12.0).child(body)));
+    let mut list = scroll_area(v, "side-scroll", col().scroll(ScrollSpec { stick_bottom: false }).scroll_edge_fade(20.0).scroll_margin(20.0).child(col().key("side-list").w_full().pb(12.0).child(body)));
+    if s.left_panel == Panel::Files {
+        // The space under the rows belongs to the folder root.
+        list = list.on_secondary_press(|s: &mut App, at, _| s.open_tree_menu(MenuOn::Root, at.x, at.y));
+    }
 
     let foot_btn = |key: &str, t: &str, kbd: String, run: fn(&mut App, &mut rune::Tx)| {
         row()
@@ -110,20 +116,20 @@ pub fn sidebar(v: V) -> El {
         .child(foot_btn("foot-new", "New note", k(&["Mod", "N"]), |s, tx| s.new_note(None, tx)))
         .child(foot_btn("foot-settings", "Settings", k(&["Mod", ","]), |s, _| s.open_settings()));
 
-    let mut side = col().key("sidebar").w(248.0).h_full().min_h(0.0).child(head).child(tabs).child(list).child(foot);
-    if s.vault_menu {
-        side = side.child(vault_menu(v));
-    }
-    side
+    // A press on a bar around the note leaves the keys in the note. A press on a text field takes
+    // them.
+    col().key("sidebar").preserve_focus_on_press(true).w(248.0).h_full().min_h(0.0).child(head).child(tabs).child(list).child(foot)
 }
 
-fn vault_menu(v: V) -> El {
+/// The menu under the folder name. It belongs at the end of the window's view: everything after
+/// an open menu counts as a part of it, so a press there would not close it.
+pub fn vault_menu(v: V) -> El {
     let p = v.p;
     let path = v.s.vault.as_ref().map_or(String::new(), |x| crate::store::tilde(&x.path));
     let item = |key: &str, t: &str, run: fn(&mut App, &mut rune::Tx)| menu_item(p, key, t, p.ink).on_press_tx(move |s: &mut App, tx| run(s, tx));
     let panel = floating(p, col(), theme::menu_shadows(p))
         .key("vault-menu")
-        .absolute(10.0, 40.0)
+        .absolute(10.0, 82.0)
         .w(228.0)
         .padding(5.0)
         .radius(10.0)
@@ -157,10 +163,6 @@ impl Node {
     }
 }
 
-fn natural(a: &str, b: &str) -> std::cmp::Ordering {
-    a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| a.cmp(b))
-}
-
 fn files_panel(v: V) -> El {
     let p = v.p;
     let s = v.s;
@@ -181,11 +183,7 @@ fn files_panel(v: V) -> El {
     }
     walk(v, &root, 0, &mut rows);
     let root_target = s.dragging.as_ref().is_some_and(|d| d.active && d.target.as_deref() == Some(""));
-    let mut c = col()
-        .key("tree")
-        .w_full()
-        .role("tree")
-        .on_secondary_press(|s: &mut App, at, _| s.open_tree_menu(MenuOn::Root, at.x, at.y));
+    let mut c = col().key("tree").w_full().role("tree");
     if root_target {
         c = c.fill(p.soft.alpha(0.5)).radius(6.0);
     }
@@ -203,7 +201,7 @@ fn walk(v: V, n: &Node, depth: usize, rows: &mut Vec<El>) {
         }
     }
     let mut names: Vec<&String> = n.folders.keys().collect();
-    names.sort_by(|a, b| natural(a, b));
+    names.sort_by_cached_key(|n| crate::order::key(n));
     for name in names {
         let f = &n.folders[name];
         let open = s.expanded.contains(&f.path);
@@ -217,6 +215,7 @@ fn walk(v: V, n: &Node, depth: usize, rows: &mut Vec<El>) {
             .radius(5.0)
             .hover(v.p.hover)
             .press(v.p.act)
+            .role("button")
             .label("New note in this folder")
             .help("New note here")
             .group_opacity(0.0, 1.0)
@@ -234,7 +233,7 @@ fn walk(v: V, n: &Node, depth: usize, rows: &mut Vec<El>) {
         }
     }
     let mut files: Vec<&String> = n.files.iter().collect();
-    files.sort_by(|a, b| natural(md::base(a), md::base(b)));
+    files.sort_by_cached_key(|f| crate::order::key(md::base(f)));
     for f in files {
         rows.push(note_row(v, f, depth));
     }
@@ -354,11 +353,15 @@ fn new_folder_row(v: V, depth: usize, edit: &rune::TextEdit) -> El {
                     .placeholder("Folder name", p.mute)
                     .caret(p.ink, p.sel)
                     .label("New folder name")
-                    .on_edit(|s: &mut App| &mut s.new_folder.get_or_insert_with(|| crate::folders::NewFolder { parent: String::new(), edit: rune::TextEdit::new("") }).edit)
-                    .on_submit(|s: &mut App, _| s.commit_new_folder())
-                    .on_input_key(|s: &mut App, ev: &rune::KeyEvent, _| {
+                    .on_edit(|s: &mut App| s.new_folder.as_mut().map_or(&mut s.closed_field, |nf| &mut nf.edit))
+                    .on_submit(|s: &mut App, tx| {
+                        s.commit_new_folder();
+                        s.focus_editor(tx);
+                    })
+                    .on_input_key(|s: &mut App, ev: &rune::KeyEvent, tx| {
                         if ev.key == rune::Key::Escape {
                             s.new_folder = None;
+                            s.focus_editor(tx);
                             return true;
                         }
                         false
@@ -435,6 +438,7 @@ pub fn tree_menu(v: V) -> El {
         panel = panel.child(menu_item(p, format!("tm-{i}"), t, if delete { p.err } else { p.ink }).on_press_tx(move |s: &mut App, tx| {
             s.tree_menu = None;
             run(s, tx);
+            s.start_at_top(tx);
         }));
     }
     el().key("tree-menu-layer").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).paint_order(55).child(panel)
@@ -447,7 +451,10 @@ fn confirm_delete_folder(v: V, folder: &str, mx: f32, my: f32) -> El {
     let name = folder.rsplit('/').next().unwrap_or(folder);
     let msg = format!("Move {name} and its {n} {} to the trash?", if n == 1 { "note" } else { "notes" });
     let w = 260.0;
-    let h = 104.0;
+    // A long folder name takes more lines, about 30 letters each. The box must end inside the
+    // window, so that both buttons stay in reach.
+    let lines = (msg.chars().count() as f32 / 30.0).ceil().max(2.0);
+    let h = 66.0 + 19.0 * lines;
     let x = mx.min(v.vw - w - 8.0).max(8.0);
     let y = my.min(v.vh - h - 8.0).max(8.0);
     let f = folder.to_string();
@@ -471,9 +478,10 @@ fn confirm_delete_folder(v: V, folder: &str, mx: f32, my: f32) -> El {
                 .gap(4.0)
                 .child(el().grow(1.0))
                 .child(button("tm-cancel", "Cancel", p.ink2).on_press(|s: &mut App| s.tree_menu = None))
-                .child(button("tm-delete", "Delete", p.err).on_press(move |s: &mut App| {
+                .child(button("tm-delete", "Delete", p.err).on_press_tx(move |s: &mut App, tx| {
                     s.tree_menu = None;
                     s.delete_folder(&f);
+                    s.start_at_top(tx);
                 })),
         );
     el().key("tree-menu-layer").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).paint_order(55).child(panel)
@@ -509,7 +517,7 @@ pub fn drag_ghost(v: V) -> El {
 fn search_panel(v: V) -> El {
     let p = v.p;
     let s = v.s;
-    let q = s.query.text.trim().to_string();
+    let q = s.query.text.trim();
     let mut box_ = field_box(p, "search-box", false)
         .h(34.0)
         .pl(10.0)
@@ -527,7 +535,15 @@ fn search_panel(v: V) -> El {
                 .color(p.ink)
                 .placeholder("Search notes", p.mute)
                 .caret(p.ink, p.sel)
-                .on_edit(|s: &mut App| &mut s.query),
+                .on_edit(|s: &mut App| &mut s.query)
+                // The field would give up the keys with Escape.
+                .on_input_key(|s: &mut App, ev: &rune::KeyEvent, tx| {
+                    let escape = ev.key == rune::Key::Escape;
+                    if escape {
+                        s.escape(tx);
+                    }
+                    escape
+                }),
         );
     if !s.query.text.is_empty() {
         box_ = box_.child(
@@ -539,6 +555,7 @@ fn search_panel(v: V) -> El {
                 .hover(p.hover)
                 .press(p.act)
                 .hover_group()
+                .role("button")
                 .label("Clear")
                 .help("Clear")
                 .on_press_tx(|s: &mut App, tx| {
@@ -548,8 +565,8 @@ fn search_panel(v: V) -> El {
                 .child(icon(&CLOSE, 8.0).color(p.mute).group_color(p.ink)),
         );
     }
-    let results = if q.is_empty() { Vec::new() } else { md::search(s.files(), &q) };
-    let total: usize = results.iter().map(|r| r.hits.len()).sum();
+    let results = search_results(s);
+    let total: usize = results.iter().map(|r| r.count).sum();
     let summary = if q.is_empty() {
         "Searches every note in this folder".to_string()
     } else if results.is_empty() {
@@ -557,60 +574,74 @@ fn search_panel(v: V) -> El {
     } else {
         format!("{total} {} in {} {}", if total == 1 { "match" } else { "matches" }, results.len(), if results.len() == 1 { "note" } else { "notes" })
     };
-    let mut c = col()
+    // Only the results near the screen are built, because a common word is in most notes.
+    let list = col().key("results").w_full().growth(GrowthSpec::default()).instant_changes().virtual_rows(
+        results.len(),
+        180.0,
+        |_: &App, i| format!("res-{i}").into(),
+        move |s: &App, i| search_results(s).get(i).map_or_else(el, |r| search_result(s, p, r)),
+    );
+    col()
         .key("search-panel")
         .w_full()
-        .child(col().key("search-top").px(8.0).child(box_).child(text(summary).font(mono(11.0, 400.0)).color(p.mute).pt(10.0).px(10.0).pb(4.0)));
-    let ql = q.len();
-    for (ri, r) in results.iter().enumerate() {
-        let lines: Vec<&str> = s.files().get(&r.path).map(|t| t.split('\n').collect()).unwrap_or_default();
-        let first = r.hits.first().map(|h| Sel { start: h.pos, end: h.pos + ql, line: Some(h.line), force_source: true });
+        .child(col().key("search-top").px(8.0).child(box_).child(text(summary).font(mono(11.0, 400.0)).color(p.mute).pt(10.0).px(10.0).pb(4.0)))
+        .child(list)
+}
+
+fn search_results(s: &App) -> Rc<Vec<SearchResult>> {
+    s.vault.as_ref().map(|v| v.files.search(s.query.text.trim())).unwrap_or_default()
+}
+
+fn search_result(s: &App, p: &'static Pal, r: &SearchResult) -> El {
+    #[cfg(test)]
+    crate::speed_tests::ran("search_result");
+    let note = s.files().get(&r.path).map_or("", String::as_str);
+    let sel = |h: &Hit| Sel { start: h.pos, end: h.pos + h.len, line: Some(h.line), force_source: true };
+    let first = r.hits.first().map(sel);
+    let path = r.path.clone();
+    let name_style = sans(13.0, 600.0);
+    let small = mono(11.0, 400.0);
+    let shift = super::baseline_shift(name_style, small);
+    let mut block = col().py(6.0).child(
+        row()
+            .key("res-head")
+            .gap(8.0)
+            .mx(8.0)
+            .px(10.0)
+            .py(4.0)
+            .radius(6.0)
+            .hover(p.hover)
+            .press(p.act)
+            .role("button")
+            .on_press_tx(move |s: &mut App, tx| s.open_file(&path, first, tx))
+            .child(text(md::base(&r.path)).font(name_style).color(p.ink).truncate().shrink())
+            .child(text(md::dir(&r.path)).font(small).color(p.mute).truncate().grow(1.0).shrink().mt(shift))
+            .child(label(if r.count == 0 { String::new() } else { r.count.to_string() }, small, p.mute).mt(shift)),
+    );
+    for (hi, h) in r.hits.iter().take(4).enumerate() {
+        let ln = note[h.pos - h.col..].split('\n').next().unwrap_or("");
+        let (pre, hit, post) = excerpt(ln, h.col, h.col + h.len);
+        // `<mark>` has 1 px of padding on each side: a mono space 1 px wide takes it.
+        let text_ = format!("{pre} {hit} {post}");
+        let (m0, m1) = (pre.len(), pre.len() + 1 + hit.len() + 1);
+        let pad = Span { mono: true, size: Some(1.0 / 0.6), bg: Some(p.soft), ..Span::default() };
+        let spans = vec![
+            Span { start: m0 as u32, end: (m0 + 1) as u32, ..pad },
+            Span { bg: Some(p.soft), color: Some(p.ink), ..Span::new(m0 + 1, m1 - 1) },
+            Span { start: (m1 - 1) as u32, end: m1 as u32, ..pad },
+        ];
         let path = r.path.clone();
-        let name_style = sans(13.0, 600.0);
-        let small = mono(11.0, 400.0);
-        let shift = super::baseline_shift(name_style, small);
-        let mut block = col().key(format!("res-{ri}")).py(6.0).child(
-            row()
-                .key("res-head")
-                .gap(8.0)
-                .mx(8.0)
-                .px(10.0)
-                .py(4.0)
-                .radius(6.0)
-                .hover(p.hover)
-                .press(p.act)
-                .role("button")
-                .on_press_tx(move |s: &mut App, tx| s.open_file(&path, first, tx))
-                .child(text(md::base(&r.path)).font(name_style).color(p.ink).truncate().shrink())
-                .child(text(md::dir(&r.path)).font(small).color(p.mute).truncate().grow(1.0).shrink().mt(shift))
-                .child(label(if r.hits.is_empty() { String::new() } else { r.hits.len().to_string() }, small, p.mute).mt(shift)),
+        let sel = sel(h);
+        block = block.child(
+            el().key(format!("hit-{hi}")).my(1.0).mx(8.0).px(10.0).py(4.0).radius(6.0).hover(p.hover).press(p.act).role("button").on_press_tx(move |s: &mut App, tx| s.open_file(&path, Some(sel), tx)).child(
+                rich(text_, spans).font(sans(12.5, 400.0).lh(12.5 * 1.45)).color(p.ink2).wrap().wrap_anywhere().w_full(),
+            ),
         );
-        for (hi, h) in r.hits.iter().take(4).enumerate() {
-            let ln = lines.get(h.line).copied().unwrap_or("");
-            let (pre, hit, post) = excerpt(ln, h.col, h.col + ql);
-            // `<mark>` has 1 px of padding on each side: a mono space 1 px wide takes it.
-            let text_ = format!("{pre} {hit} {post}");
-            let (m0, m1) = (pre.len(), pre.len() + 1 + hit.len() + 1);
-            let pad = Span { mono: true, size: Some(1.0 / 0.6), bg: Some(p.soft), ..Span::default() };
-            let spans = vec![
-                Span { start: m0 as u32, end: (m0 + 1) as u32, ..pad },
-                Span { bg: Some(p.soft), color: Some(p.ink), ..Span::new(m0 + 1, m1 - 1) },
-                Span { start: (m1 - 1) as u32, end: m1 as u32, ..pad },
-            ];
-            let path = r.path.clone();
-            let sel = Sel { start: h.pos, end: h.pos + ql, line: Some(h.line), force_source: true };
-            block = block.child(
-                el().key(format!("hit-{hi}")).my(1.0).mx(8.0).px(10.0).py(4.0).radius(6.0).hover(p.hover).press(p.act).role("button").on_press_tx(move |s: &mut App, tx| s.open_file(&path, Some(sel), tx)).child(
-                    rich(text_, spans).font(sans(12.5, 400.0).lh(12.5 * 1.45)).color(p.ink2).wrap().wrap_anywhere().w_full(),
-                ),
-            );
-        }
-        if r.hits.len() > 4 {
-            block = block.child(text(format!("+ {} more", r.hits.len() - 4)).font(mono(11.0, 400.0)).color(p.mute).py(2.0).px(18.0));
-        }
-        c = c.child(block);
     }
-    c
+    if r.count > 4 {
+        block = block.child(text(format!("+ {} more", r.count - 4)).font(mono(11.0, 400.0)).color(p.mute).py(2.0).px(18.0));
+    }
+    block
 }
 
 /// The words around the match at `a..b` of a line: about 28 bytes before it and 90 after it. A
@@ -640,12 +671,12 @@ fn floor_char(s: &str, mut i: usize) -> usize {
 
 fn tags_panel(v: V) -> El {
     let p = v.p;
-    let tags = md::tags(v.s.files());
+    let tags = v.s.vault.as_ref().map(|x| x.files.tags()).unwrap_or_default();
     let mut c = col().key("tags").w_full();
     if tags.is_empty() {
         return c.child(label("No tags yet. Write #something in a note.", sans(13.0, 400.0), p.mute).py(6.0).px(22.0).wrap());
     }
-    for (tag, n) in tags {
+    for (tag, n) in tags.iter() {
         let t = tag.clone();
         c = c.child(
             row()
