@@ -24,6 +24,8 @@ data class QColors(
     val ink: Color,
     val ink2: Color,
     val mute: Color,
+    /** Small text on a fill or on a floating surface, where the muted tone is too faint. */
+    val hint: Color,
     val mark: Color,
     val line: Color,
     val hover: Color,
@@ -56,7 +58,7 @@ data class QColors(
             fun c(x: Rgb) = Color(x.argb())
             return QColors(
                 desk = c(p.desk), bg = c(p.bg), side = c(p.side), ink = c(p.ink), ink2 = c(p.ink2), mute = c(p.mute),
-                mark = c(p.mark), line = c(p.line), hover = c(p.hover), act = c(p.act), acc = c(p.acc), soft = c(p.soft),
+                hint = c(Themes.hint(p)), mark = c(p.mark), line = c(p.line), hover = c(p.hover), act = c(p.act), acc = c(p.acc), soft = c(p.soft),
                 code = c(p.code), err = c(p.err), dark = p.dark, button = c(p.button), buttonPressed = c(p.buttonHover),
                 onAcc = c(p.onAcc), linkLine = c(p.linkLine), linkLinePreview = c(p.linkLinePreview), sel = c(p.sel),
                 selEditor = c(p.selEditor), scrim = c(p.scrimSettings), raised = c(p.raised), ring = c(p.ring),
@@ -66,11 +68,12 @@ data class QColors(
     }
 }
 
-/** Paper and Ink, the palettes from applyTheme() in the prototype. */
-val LightQ = QColors.of(Themes.PAPER)
-val DarkQ = QColors.of(Themes.INK)
+val LocalQ = staticCompositionLocalOf { QColors.of(Themes.PAPER) }
 
-val LocalQ = staticCompositionLocalOf { LightQ }
+/** The sizes of the text around the note: names and controls, the small text beside them, and titles. */
+val BODY = 15.sp
+val SMALL = 13.sp
+val TITLE = 17.sp
 
 object QFonts {
     @OptIn(ExperimentalTextApi::class)
@@ -105,7 +108,7 @@ object QFonts {
     val serifText = newsreader(19f)
     val serifHead = newsreader(30f)
 
-    /** IBM Plex Mono, the default editor face and the face of all small labels. */
+    /** IBM Plex Mono, the default editor face. */
     val plex = FontFamily(
         Font(R.font.ibm_plex_mono_regular, FontWeight.W400),
         Font(R.font.ibm_plex_mono_italic, FontWeight.W400, FontStyle.Italic),

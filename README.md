@@ -28,7 +28,7 @@ Quire opens a folder and edits the Markdown files in it. There is no database an
 
 - **Write in Markdown.** Source mode highlights the syntax as you type, in a monospaced font. `Ctrl+E` switches between source and a rendered preview.
 - **Make tables.** Write a table in GitHub Markdown, with a `| --- |` row under the header. The preview shows it with its columns aligned. Colons in that row align a column left, centre or right. A table that is too wide scrolls sideways.
-- **Format with a click.** The buttons under the note make text bold or italic. They also add headings, lists, tasks, links and images. The `⋯` button next to them has the other formats. On Android, the buttons are above the keyboard. `Ctrl+B`, `Ctrl+I` and `Ctrl+K` make bold text, italic text and a link. To hide the buttons on the desktop, turn off **Format buttons under the note** in **Settings > Editor**.
+- **Format with a click.** The buttons under the note make text bold or italic. They also add headings, lists, tasks, links and images. The `⋯` button next to them has the other formats. On Android, the buttons are on the keyboard, and the `⋯` menu has the ones that do not fit. `Ctrl+B`, `Ctrl+I` and `Ctrl+K` make bold text, italic text and a link. To hide the buttons on the desktop, turn off **Format buttons under the note** in **Settings > Editor**.
 - **Dictate.** The microphone button next to the format buttons starts dictation, and the words go in at the caret. On macOS, it starts the dictation of the system. On Omarchy, it runs `omarchy-dictation` with the backend from **Setup > Defaults > Dictation**. On Android, it opens the voice input of the phone. Other systems show no button.
 - **Lock a note.** **Lock with a password…** in the menu of a note encrypts the note with its own password. A locked note shows no text until you enter the password, and it syncs encrypted.
 - **Paste as Markdown.** Formatted text from a web page or a document becomes Markdown, with its headings, lists, links and emphasis. A web address pasted over selected text makes a link.
@@ -65,7 +65,7 @@ Quire opens a folder and edits the Markdown files in it. There is no database an
 
 ### On your phone
 
-The Android app is the same editor for a phone. It has one pane, a drawer for the files, and tabs for open notes.
+The Android app is the same editor for a phone. It has one pane. A drawer holds the files, and the names of the open notes stand at the top.
 
 <p align="center">
   <img src="site/assets/phone-editor.png" width="250" alt="Quire on Android with a note in source mode and the Markdown toolbar above the keyboard.">
@@ -161,7 +161,7 @@ Each notes folder syncs to its own remote folder, `quire/<folder name>/` unless 
 | [`desktop/`](desktop) | The desktop app, in Rust with Rune. |
 | [`android/`](android) | The Android app, in Kotlin with Jetpack Compose. |
 | [`site/`](site) | The website, static files served by GitHub Pages. |
-| [`design/`](design) | The first design prototype. The Android app follows it. |
+| [`design/`](design) | The first design prototype. The apps have a newer look. |
 | [`assets/`](assets) | The brand marks and the fonts, which keep their SIL Open Font License. |
 
 Quire is MIT licensed.

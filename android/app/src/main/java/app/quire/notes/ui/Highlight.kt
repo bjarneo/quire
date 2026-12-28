@@ -23,8 +23,9 @@ import app.quire.notes.core.Token
 private fun Color.dim(a: Float) = if (a >= 1f) this else copy(alpha = alpha * a)
 
 /**
- * Live syntax highlighting for source mode. Follows hl(), hlLine() and hlInline() in the prototype.
- * The text stays the same, so the editor can use an identity offset mapping.
+ * Live syntax highlighting for source mode. The markers of Markdown are quiet, and the accent is
+ * only for links and tags. Follows desktop/src/highlight.rs. The text stays the same, so the
+ * editor can use an identity offset mapping.
  */
 object Highlighter {
     private class Ctx(
@@ -49,8 +50,8 @@ object Highlighter {
          * of the note, so they make typing slow in a long note.
          */
         fun mk(s: Int, e: Int, base: SpanStyle?) = sp(s, e, if (base == null) mkPlain else mk)
-        fun deco(s: Int, e: Int, color: Color, kind: DecoKind, dashed: Boolean = false, radius: Int = 0) {
-            decos.add(Deco(off + s, off + e, color.dim(a), kind, dashed, radius.dp))
+        fun deco(s: Int, e: Int, color: Color, kind: DecoKind, dashed: Boolean = false) {
+            decos.add(Deco(off + s, off + e, color.dim(a), kind, dashed))
         }
     }
 
@@ -93,10 +94,7 @@ object Highlighter {
                     }
                     x.mk(b, t.end, base)
                 }
-                Tok.TAG -> {
-                    x.sp(t.start, t.end, merge(base, SpanStyle(color = c.acc)))
-                    x.deco(t.start, t.end, c.soft, DecoKind.Box, radius = 3)
-                }
+                Tok.TAG -> x.sp(t.start, t.end, merge(base, SpanStyle(color = c.acc)))
                 // The `!` of an image stays plain, and an embed `![[cat.png]]` shows its whole name.
                 Tok.IMAGE -> {
                     val embed = s[t.end - 1] == ']'
@@ -146,16 +144,16 @@ object Highlighter {
             kind == Line.RULE -> x.sp(0, ln.length, SpanStyle(color = c.mark))
             head != null -> {
                 val start = head.second.first
-                x.sp(0, start, SpanStyle(color = c.acc.copy(alpha = .6f)))
+                x.sp(0, start, SpanStyle(color = c.mute))
                 inline(ln, start, SpanStyle(fontWeight = FontWeight.W600, color = c.ink), x)
             }
             quote != null -> {
-                x.sp(0, quote, SpanStyle(color = c.acc))
+                x.sp(0, quote, SpanStyle(color = c.mute))
                 inline(ln, quote, SpanStyle(fontStyle = FontStyle.Italic, color = c.ink2), x)
             }
             item != null -> {
-                x.sp(item.indent, item.after, SpanStyle(color = c.acc))
-                if (item.task >= 0) x.sp(item.task, item.text, SpanStyle(color = if (item.done) c.mute else c.acc))
+                x.sp(item.indent, item.after, SpanStyle(color = c.mute))
+                if (item.task >= 0) x.sp(item.task, item.text, SpanStyle(color = c.mute))
                 inline(ln, item.text, if (item.done) SpanStyle(color = c.mute, textDecoration = TextDecoration.LineThrough) else null, x)
             }
             else -> inline(ln, 0, null, x)
@@ -204,8 +202,8 @@ interface PreviewActions {
 }
 
 /**
- * Inline Markdown for preview mode. Follows inl() in the prototype.
- * Tags and inline code get a narrow no-break space on each side, so their rounded background has room.
+ * Inline Markdown for preview mode. Inline code gets a narrow no-break space on each side, so its
+ * rounded background has room.
  */
 object Inline {
     private const val PAD = '\u202f'
@@ -245,13 +243,15 @@ object Inline {
                     Tok.IMAGE -> b.withStyle(SpanStyle(color = if (link) Color.Unspecified else c.mute, fontStyle = FontStyle.Italic)) {
                         if (t.from == t.to) append("image") else inner()
                     }
-                    Tok.CODE -> chip(0.8f, 0.12f, c.code) {
+                    Tok.CODE -> {
+                        val st = b.length
+                        b.append(PAD)
                         b.withStyle(SpanStyle(fontFamily = mono, fontSize = 0.8.em)) { append(s.substring(t.from, t.to).replace('\n', ' ')) }
+                        b.append(PAD)
+                        decos.add(Deco(st, b.length, c.code, DecoKind.Box, radius = 4.dp, em = 0.8f, padV = 0.12f))
                     }
-                    Tok.TAG -> chip(0.72f, 0.18f, c.soft) {
-                        b.withLink(LinkAnnotation.Clickable("tag") { act.searchTag(t.url) }) {
-                            withStyle(SpanStyle(fontFamily = mono, fontSize = 0.72.em, fontStyle = FontStyle.Normal, color = c.acc)) { append(s, t.from, t.to) }
-                        }
+                    Tok.TAG -> b.withLink(LinkAnnotation.Clickable("tag") { act.searchTag(t.url) }) {
+                        withStyle(SpanStyle(color = c.acc)) { append(s, t.from, t.to) }
                     }
                     Tok.WIKI -> {
                         val ok = Paths.note(names, t.url) != null
@@ -272,15 +272,6 @@ object Inline {
                 i = next
             }
             b.append(s, at, to)
-        }
-
-        /** A run with a rounded background, [em] times the size of the text around it. */
-        private fun chip(em: Float, padV: Float, bg: Color, text: () -> Unit) {
-            val st = b.length
-            b.append(PAD)
-            text()
-            b.append(PAD)
-            decos.add(Deco(st, b.length, bg, DecoKind.Box, radius = 4.dp, em = em, padV = padV))
         }
     }
 }

@@ -76,7 +76,8 @@ import kotlin.math.min
 
 enum class Screen { Loading, Welcome, Vault }
 enum class Mode { Source, Preview }
-enum class Panel { Files, Search, Tags }
+/** What the drawer shows: the tree, or the search with the tags under it. */
+enum class Panel { Files, Search }
 
 data class PaletteState(val mode: String, val q: String = "", val idx: Int = 0)
 /** The sync message in the settings. [state] is "idle", "testing", "ok" or "error". */
@@ -137,7 +138,8 @@ class QuireViewModel(app: Application) : AndroidViewModel(app) {
     var vaultMenu by mutableStateOf(false)
     var palette by mutableStateOf<PaletteState?>(null)
     var settingsOpen by mutableStateOf(false)
-    var setSec by mutableStateOf("appearance")
+    /** True when the settings must open at the sync settings. */
+    var settingsAtSync by mutableStateOf(false)
     var focus by mutableStateOf(false); private set
     var renaming by mutableStateOf(false); private set
     var renameVal by mutableStateOf(TextFieldValue(""))
@@ -173,7 +175,7 @@ class QuireViewModel(app: Application) : AndroidViewModel(app) {
     var editorFocused by mutableStateOf(false)
     var systemDark by mutableStateOf(false)
 
-    /** A short message for the status bar or the welcome screen, for example a failed save. */
+    /** A short message near the bottom of the screen, for example a failed save. */
     var notice by mutableStateOf<String?>(null)
     private var noticeJob: Job? = null
 
@@ -275,8 +277,6 @@ class QuireViewModel(app: Application) : AndroidViewModel(app) {
         } else {
             ref.path
         }
-
-    fun newVaultPath(name: String): String = "~/vaults/" + (Md.safeName(name).ifEmpty { "Untitled notebook" })
 
     private fun leaveVault() {
         flushAll()
@@ -682,7 +682,7 @@ class QuireViewModel(app: Application) : AndroidViewModel(app) {
 
     /**
      * Creates a note. [inFolder] puts it in that folder and makes the folder when it is missing.
-     * Without it, the note goes in the folder from settings, like the prototype.
+     * Without it, the note goes in the folder from the settings.
      */
     fun newNote(name: String? = null, inFolder: String? = null) {
         val f = fs ?: return
@@ -1098,45 +1098,10 @@ class QuireViewModel(app: Application) : AndroidViewModel(app) {
         setDoc(p, nv.text)
     }
 
-    fun wrapSelection(mk: String) = format(if (mk == "**") "bold" else "italic")
-
-    /** The actions of the Markdown toolbar, in its order. */
-    val toolbar = listOf("bold", "italic", "strike", "heading", "link", "noteLink", "bullet", "number", "task", "quote", "code", "image", "dictate", "pin", "lock")
-
-    /** Runs one action of the Markdown toolbar on the selection of the editor. */
-    fun format(action: String) {
-        if (action == "image") {
-            requestImagePick()
-            return
-        }
-        if (action == "dictate") {
-            requestDictation()
-            return
-        }
-        if (action == "lock") {
-            askLock()
-            return
-        }
-        if (action == "pin") {
-            active?.let { togglePin(it) }
-            return
-        }
+    /** Runs a format on the selection of the editor. */
+    fun format(f: Fmt) {
         val a = active ?: return
         if (noteLocked(a)) return
-        val f = when (action) {
-            "bold" -> Fmt.BOLD
-            "italic" -> Fmt.ITALIC
-            "strike" -> Fmt.STRIKE
-            "code" -> Fmt.CODE
-            "heading" -> Fmt.HEADING
-            "link" -> Fmt.LINK
-            "noteLink" -> Fmt.WIKI
-            "bullet" -> Fmt.BULLET
-            "number" -> Fmt.NUMBER
-            "task" -> Fmt.TASK
-            "quote" -> Fmt.QUOTE
-            else -> return
-        }
         val v = editor
         val ed = Format.apply(v.text, v.selection.start, v.selection.end, f)
         applyEdit(TextFieldValue(ed.applyTo(v.text), TextRange(ed.selStart, ed.selEnd)))
@@ -1202,7 +1167,7 @@ class QuireViewModel(app: Application) : AndroidViewModel(app) {
         scrollReq = ScrollReq(line)
     }
 
-    /** The link under the caret, as the status bar hint shows it. */
+    /** The link under the caret, which a second tap opens. */
     fun caretLink(): Pair<IntRange, String>? {
         if (mode != Mode.Source || active == null) return null
         val doc = editor.text
@@ -1214,10 +1179,6 @@ class QuireViewModel(app: Application) : AndroidViewModel(app) {
     private fun setModeInternal(m: Mode) {
         mode = m
         store.mode = if (m == Mode.Preview) "preview" else "source"
-    }
-
-    fun setModeTo(m: Mode) {
-        if (m != mode) toggleMode()
     }
 
     fun toggleMode(focusEditor: Boolean = false) {
@@ -1247,6 +1208,11 @@ class QuireViewModel(app: Application) : AndroidViewModel(app) {
         settingsOpen = false
     }
 
+    /** Back to the tree. The words in the field stay for the next search. */
+    fun closeSearch() {
+        leftPanel = Panel.Files
+    }
+
     fun searchTag(tag: String) {
         leftPanel = Panel.Search
         query = "#$tag"
@@ -1269,6 +1235,7 @@ class QuireViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun openSettings() {
+        settingsAtSync = false
         settingsOpen = true
         vaultMenu = false
         drawerOpen = false
@@ -2211,7 +2178,9 @@ class QuireViewModel(app: Application) : AndroidViewModel(app) {
         val spec = Sync.spec(sy.provider, cfg, vault?.name ?: "")
         val missing = Sync.missing(spec, cfg)
         if (missing.isNotEmpty()) {
-            syncStatus = SyncStatus("error", "Fill in " + missing.joinToString(", ") { it.label.lowercase() } + ".", missing.map { it.key })
+            val last = missing.last().label
+            val names = if (missing.size == 1) last else missing.dropLast(1).joinToString(", ") { it.label } + " and " + last
+            syncStatus = SyncStatus("error", "Fill in $names.", missing.map { it.key })
             return
         }
         if (sy.encrypt && sy.pass.codePointCount(0, sy.pass.length) < 12) {
@@ -2248,19 +2217,19 @@ class QuireViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** The sync state for the status bar: the label, busy and failed. Null when sync is off. */
+    /** The state of the sync: the words for it, busy and failed. Null when sync is off. */
     fun syncLabel(): Triple<String, Boolean, Boolean>? {
         val sy = settings.sync
         if (sy.provider == "none" || !sy.connected) return null
-        if (syncBusy) return Triple("syncing…", true, false)
-        if (syncError != null) return Triple("sync failed", false, true)
-        val last = sy.lastSync ?: return Triple("not synced yet", false, false)
-        return Triple("synced " + SyncEngine.ago(last, syncClock), false, false)
+        if (syncBusy) return Triple("Syncing…", true, false)
+        if (syncError != null) return Triple("Sync failed", false, true)
+        val last = sy.lastSync ?: return Triple("Not synced yet", false, false)
+        return Triple("Synced " + SyncEngine.ago(last, syncClock), false, false)
     }
 
     fun openSyncSettings() {
-        setSec = "sync"
         openSettings()
+        settingsAtSync = true
     }
 
     // ---- Command palette and quick switcher -------------------------------------------------
@@ -2381,6 +2350,7 @@ class QuireViewModel(app: Application) : AndroidViewModel(app) {
         when {
             vaultMenu -> vaultMenu = false
             newFolderParent != null -> newFolderParent = null
+            drawerOpen && leftPanel == Panel.Search -> closeSearch()
             drawerOpen -> drawerOpen = false
             outlineOpen -> outlineOpen = false
             renaming -> renaming = false
@@ -2390,7 +2360,7 @@ class QuireViewModel(app: Application) : AndroidViewModel(app) {
         return true
     }
 
-    /** Handles the shortcuts from the prototype when a hardware keyboard is attached. */
+    /** The shortcuts of a hardware keyboard. */
     fun onKey(e: KeyEvent): Boolean {
         if (e.action != KeyEvent.ACTION_DOWN) return false
         val code = e.keyCode
@@ -2403,6 +2373,7 @@ class QuireViewModel(app: Application) : AndroidViewModel(app) {
                 settingsOpen -> settingsOpen = false
                 vaultMenu -> vaultMenu = false
                 newFolderParent != null -> newFolderParent = null
+                drawerOpen && leftPanel == Panel.Search -> closeSearch()
                 drawerOpen -> drawerOpen = false
                 outlineOpen -> outlineOpen = false
                 renaming -> renaming = false
@@ -2462,8 +2433,8 @@ class QuireViewModel(app: Application) : AndroidViewModel(app) {
             KeyEvent.KEYCODE_BACKSLASH -> drawerOpen = !drawerOpen
             KeyEvent.KEYCODE_N -> newNote()
             KeyEvent.KEYCODE_V -> if (!inEditor || !pasteImages()) return false
-            KeyEvent.KEYCODE_B -> if (inEditor) wrapSelection("**") else return false
-            KeyEvent.KEYCODE_I -> if (inEditor) wrapSelection("*") else return false
+            KeyEvent.KEYCODE_B -> if (inEditor) format(Fmt.BOLD) else return false
+            KeyEvent.KEYCODE_I -> if (inEditor) format(Fmt.ITALIC) else return false
             else -> return false
         }
         return true

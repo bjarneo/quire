@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -30,6 +29,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import app.quire.notes.core.Themes
@@ -67,7 +68,7 @@ fun QuireApp(vm: QuireViewModel) {
                     if (vm.screen == Screen.Vault && vm.settingsOpen) Layer("Settings") { SettingsScreen(vm) }
                     val pal = vm.palette
                     if (vm.screen == Screen.Vault && pal != null) {
-                        Layer(if (pal.mode == "commands") "Commands" else "Quick switcher") { PaletteScreen(vm) }
+                        Layer(if (pal.mode == "commands") "Run a command" else "Open a note") { PaletteScreen(vm) }
                     }
                     vm.notice?.let { Toast(it) }
                 }
@@ -97,16 +98,15 @@ private fun Toast(msg: String) {
         Modifier
             .fillMaxSize()
             .windowInsetsPadding(WindowInsets.safeDrawing)
-            .padding(start = 24.dp, end = 24.dp, bottom = 56.dp),
+            .padding(start = 24.dp, end = 24.dp, bottom = 64.dp),
         contentAlignment = Alignment.BottomCenter,
     ) {
         Box(
             Modifier
                 .widthIn(max = 420.dp)
-                .floating(RoundedCornerShape(8.dp), 12.dp)
-                .padding(horizontal = 14.dp, vertical = 10.dp)
-        ) {
-            Txt(msg, 13.sp, c.ink, lineHeight = 18.sp)
-        }
+                .floating(ROUND, 12.dp)
+                .semantics { liveRegion = LiveRegionMode.Polite }
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+        ) { Txt(msg, BODY, c.ink, lineHeight = 21.sp) }
     }
 }

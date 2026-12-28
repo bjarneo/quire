@@ -2,7 +2,7 @@
 
 Quire is a plain editor for folders of Markdown notes. This is the Android app, in Kotlin with Jetpack Compose. It runs on Android 8.0 and later.
 
-The app is the same editor as the desktop app, made for a phone. It has one pane, a drawer for the files, and tabs for open notes. It uses the same sync format, so a notes folder can be the same on the phone and on the computer.
+The app is the same editor as the desktop app, made for a phone. It has one pane. A drawer holds the files, and the names of the open notes stand at the top. It uses the same sync format, so a notes folder can be the same on the phone and on the computer.
 
 ## Requirements
 
@@ -37,7 +37,7 @@ The tests run on the JVM, with no device. They cover these parts:
 - The sync engine, the encryption test values in [`../SYNC.md`](../SYNC.md), and an S3 round trip against a local test server.
 - The locked notes.
 - The Markdown rules for blocks, lists, tables and images, and the paste as Markdown.
-- The toolbar rules, the tabs, the pins and the folder delete.
+- The rules of the format buttons, the open notes, the pins and the folder delete.
 - The themes and the version check for updates.
 
 ## Release build
@@ -84,7 +84,7 @@ A release build shows an **Update** button at the top right when a newer release
 
 ## Where the notes are
 
-- **Create a new folder** makes a folder in the app storage, under `files/vaults/<name>`.
+- **New folder…** makes a folder in the app storage, under `files/vaults/<name>`.
 - **Open a folder…** uses the system folder picker. Quire keeps the permission, so the folder opens again after a restart. Use it for a folder that another app syncs.
 - On the first start, Quire writes the sample folder Field Notes to the app storage. **Restore** in **Settings > Files & links** puts it back. Your own notes in the folder stay, and a sample note that you changed goes to `.trash`.
 
@@ -92,36 +92,46 @@ Quire saves an edit half a second after you stop typing, and again when the app 
 
 ## Folders
 
-- To make a folder, use **New folder** in the drawer or in the command palette.
-- To add a note or a folder inside a folder, long-press the folder. The `+` at the end of a folder row adds a note there.
+- To make a folder, select the folder name at the top of the drawer, then **New folder**.
+- To add a note or a folder inside a folder, long-press the folder. The `+` at the end of an open folder adds a note there.
 - To delete a folder, long-press it and select **Delete folder**. The folder moves to `.trash` with every file in it. Quire asks first when the folder holds notes.
 - To move a note, long-press it in the drawer and drag it onto a folder. To move it to the root, drop it on the folder name at the top. You can also select **Move to…** in the note menu.
 - To make a note in a folder from the quick switcher, type a path such as `Drafts/Idea`. A link such as `[[Drafts/Idea]]` to a missing note creates the note in the same way.
 - The storage of the phone does not take the characters `" * < > ? |` in a file name. Quire puts `_` in their place, and shows the name that the file has. A link such as `[[What now?]]` opens the note `What now_`.
-- To pin a note, select **Pin** in the note menu, or use the pin button in the toolbar. The note shows in the Pinned group at the top of the drawer, with its folder name next to it. The file stays in its folder.
+- To pin a note, select **Pin** in the note menu. The note shows in the Pinned group at the top of the drawer. The file stays in its folder. When two pinned notes have the same name, each one shows its folder.
 - Pins sync with the notes folder. A pin starts a sync a moment later, unless **When to sync** is **Manually**.
+
+## Search
+
+To search the notes, open the drawer and select the search button. While the field is empty, the drawer lists your tags.
+
+A note whose name matches comes first in the results. To go to a match, tap the words of it.
 
 ## The note menu
 
-To open the note menu, long-press a note in the drawer, a tab, or the note text in preview mode.
+To open the menu of the note on screen, select `⋯` at the top right. You can also long-press a note in the drawer, the name of an open note, or the note text in preview mode.
 
 In source mode, a long-press on text selects the text. To open the note menu from there, select **Note actions…** in the text selection menu. When the selection menu is full, the item is under the `⋮` button.
 
 The menu has these items:
 
-- **Pin** or **Unpin**, **Rename** and **Move to…**.
+- **Show outline** and **Focus mode**, when you open the menu with `⋯`. The outline lists the headings and the notes that link to the note.
+- **Rename**, **Pin** or **Unpin**, and **Move to…**. To rename the note on screen, you can also tap its name.
 - **Share**, which sends the text of the note to another app. A locked note has no **Share** until you unlock it.
 - **Lock with a password…**. An unlocked note has **Lock now** and **Remove password** in its place.
-- **Close tab** and **Close other tabs**, when you open the menu from a tab.
+- **Close**, and **Close the others** when you long-press the name of an open note.
 - **Delete note**, which asks first and moves the note to `.trash`.
+
+The menu of `⋯` ends with the number of words, the time to read the note, and the last sync. A red dot on `⋯` means that the last sync failed. Select **Sync failed** in the menu to see the reason.
 
 ## Writing
 
-- While the editor has focus, a toolbar above the keyboard makes text bold, italic or struck through. It also adds headings, links, note links, lists, tasks, quotes, code and images. The last buttons dictate, pin the note and lock the note. The toolbar scrolls sideways when it does not fit. The rules are the same as on the desktop.
-- The microphone button opens the voice input of the phone, and the words go in at the caret. It shows only when an app on the phone takes voice input.
-- To follow a link in source mode, long-press it. You can also tap it twice. The first tap puts the caret in the link, and the second tap opens the note. A link to a missing note creates the note.
-- To lock a note with its own password, use the lock button in the toolbar, or **Lock with a password…** in the note menu. The note locks again when you close its tab or select **Lock now**. **Remove password** saves it as plain text again. If you forget the password, nobody can open the note.
-- The image button opens the photo picker. Quire copies the image into `attachments/` in the notes folder and links it at the caret. An image that another app drops on the editor goes in the same way.
+- While you write, the format buttons stand on the keyboard. They make text bold or italic, and add headings, lists, tasks, links and images. `⋯` at the end has the formats that do not fit: strikethrough, numbered lists, quotes, code and note links. The rules are the same as on the desktop.
+- In landscape, the open keyboard leaves room for a few lines, so the format buttons and the names of the notes hide.
+- **Dictate** opens the voice input of the phone, and the words go in at the caret. It shows only when an app on the phone takes voice input.
+- To follow a link in source mode, long-press it. You can also tap it twice, or tap it and select **Open** at the bottom right. A link to a missing note creates the note.
+- To lock a note with its own password, select **Lock with a password…** in the note menu. The note locks again when you close it or select **Lock now**. **Remove password** saves it as plain text again. If you forget the password, nobody can open the note.
+- **Insert an image** opens the photo picker. Quire copies the image into `attachments/` in the notes folder and links it at the caret. An image that another app drops on the editor goes in the same way.
 - The preview shows `![alt](path)` images relative to the note, `![[name.png]]` images from anywhere in the folder, and `https://` images. An image shows when its line holds only images. In the middle of a sentence, the preview shows the text of the image in its place.
 - A paste of formatted text from a web page, a mail or a document becomes Markdown, with its headings, lists, links and emphasis. A web address pasted over selected text links that text. Inside a code block, a paste stays plain text. This works for Paste in the text menu and for `Ctrl+V`, but not for the clipboard suggestion of the keyboard.
 
@@ -133,7 +143,7 @@ The menu has these items:
 
 **Settings > Sync & backup** connects the notes folder to object storage that you control. The main [`README.md`](../README.md#sync-your-devices) lists the services.
 
-1. Select the provider and fill in the bucket and the keys.
+1. Select the storage and fill in the bucket and the keys.
 2. Select **Test connection**. Sync starts when the test passes.
 
 Choose in **When to sync** when Quire syncs:

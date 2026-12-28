@@ -81,7 +81,7 @@ private class HighlightTransformation(private val rich: Rich) : VisualTransforma
     }
 }
 
-/** The text style of the editor column. The line height matches the prototype's 1.75. */
+/** The text style of the editor column. */
 fun editorStyle(family: androidx.compose.ui.text.font.FontFamily, size: Int, c: QColors) = TextStyle(
     fontFamily = family,
     fontSize = size.sp,
@@ -105,7 +105,10 @@ fun columnMax(vm: QuireViewModel): Dp {
     return with(d) { (ch * if (vm.focus) 68 else 72).toDp() }
 }
 
-/** The side padding of the text column: clamp(20px, 5vw, 56px), or 6vw up to 64px in focus mode. */
+/** The space between the title line and the first line of a note. */
+val TOP_PAD = 20.dp
+
+/** The space at the sides of the text column. It grows with the width of the screen. */
 fun sidePad(width: Dp, focus: Boolean): Dp =
     ((if (focus) 0.06f else 0.05f) * width.value).coerceIn(20f, if (focus) 64f else 56f).dp
 
@@ -120,13 +123,12 @@ private object KeepText : BringIntoViewSpec {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun SourceEditor(vm: QuireViewModel, screenH: Dp) {
+fun SourceEditor(vm: QuireViewModel, screenH: Dp, fr: FocusRequester) {
     val c = LocalQ.current
     val set = vm.settings
     val density = LocalDensity.current
     val keyboard = LocalSoftwareKeyboardController.current
     val scroll = rememberScrollState()
-    val fr = remember { FocusRequester() }
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
     var fieldY by remember { mutableStateOf(0f) }
     var fieldH by remember { mutableStateOf(0) }
@@ -138,7 +140,7 @@ fun SourceEditor(vm: QuireViewModel, screenH: Dp) {
     val hit = vm.hit
     val rich = remember(value.text, c, names, dim, hit) { Highlighter.highlight(value.text, c, names, dim, hit) }
     val vt = remember(rich) { HighlightTransformation(rich) }
-    val topPad = if (focusMode) screenH * 0.16f else 34.dp
+    val topPad = if (focusMode) screenH * 0.16f else TOP_PAD
     val bottomPad = screenH * (if (focusMode) 0.48f else 0.38f)
     val colMax = columnMax(vm)
     val imeBottom = WindowInsets.ime.getBottom(density)
@@ -162,14 +164,19 @@ fun SourceEditor(vm: QuireViewModel, screenH: Dp) {
         actionsAt = IntOffset(x.toInt(), y.toInt())
     }
 
-    BoxWithConstraints(Modifier.fillMaxSize().onGloballyPositioned { boxAt = it.positionInRoot() }) {
+    BoxWithConstraints(
+        Modifier
+            .fillMaxSize()
+            .onGloballyPositioned { boxAt = it.positionInRoot() }
+            .then(if (focusMode) Modifier else Modifier.fadeEnds(scroll, c.bg))
+    ) {
         val viewH = constraints.maxHeight
         val side = sidePad(maxWidth, focusMode)
         // The scroll position in whole views. The decorations are drawn again when it changes, so
         // a scroll inside one view draws nothing again.
         val step by remember(viewH) { derivedStateOf { scroll.value / viewH.coerceAtLeast(1) } }
 
-        // Keep the caret above the keyboard and inside the view, like ensureCaret() in the prototype.
+        // Keep the caret above the keyboard and inside the view, over the button of a link.
         var lastText by remember { mutableStateOf(value.text) }
         LaunchedEffect(value.text, value.selection, imeBottom, viewH, focusMode) {
             val typed = lastText != value.text
@@ -181,7 +188,7 @@ fun SourceEditor(vm: QuireViewModel, screenH: Dp) {
             val r = l.getCursorRect(value.selection.end.coerceIn(0, value.text.length))
             val top = fieldY + r.top
             val bottom = fieldY + r.bottom
-            val lead = with(density) { 48.dp.toPx() }
+            val lead = with(density) { 60.dp.toPx() }
             val head = with(density) { 24.dp.toPx() }
             if (focusMode && set.typewriter) {
                 if (typed || imeBottom > 0) scroll.scrollTo((top + r.height / 2 - viewH * 0.42f).toInt().coerceAtLeast(0))
@@ -228,7 +235,7 @@ fun SourceEditor(vm: QuireViewModel, screenH: Dp) {
                     .fillMaxSize()
                     .verticalScroll(scroll)
                     .pointerInput(Unit) {
-                        // A tap on the empty column puts the caret at the end, like onColDown() in the prototype.
+                        // A tap on the empty column puts the caret at the end.
                         detectTapGestures { p ->
                             val inField = p.y >= fieldY && p.y <= fieldY + fieldH
                             if (!inField) vm.caretToEnd()
@@ -303,20 +310,21 @@ fun SourceEditor(vm: QuireViewModel, screenH: Dp) {
         }
         val a = vm.active
         val at = actionsAt
-        if (a != null && at != null) NoteMenu(vm, a, onTab = false, at = at) { actionsAt = null }
+        if (a != null && at != null) NoteMenu(vm, a, MenuFrom.Text, at = at) { actionsAt = null }
     }
 }
 
 /**
  * Follows a wiki link in source mode. A long-press on a link follows it. A tap on a link follows it
- * when the caret is already in that link, which is when the status bar shows the link hint.
- * A Ctrl-tap with a mouse or a hardware keyboard also follows it.
+ * when the caret is already in that link, which is when the button of the link shows. A Ctrl-tap
+ * with a mouse or a hardware keyboard also follows it.
  */
 private fun Modifier.linkGestures(vm: QuireViewModel, layout: () -> TextLayoutResult?): Modifier =
     pointerInput(vm) {
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-            val before = vm.caretLink()
+            // Without the focus there is no caret to see, so the first tap only puts it in the link.
+            val before = if (vm.editorFocused) vm.caretLink() else null
             val ctrl = currentEvent.keyboardModifiers.isCtrlPressed || currentEvent.keyboardModifiers.isMetaPressed
             val start = down.position
             var moved = false

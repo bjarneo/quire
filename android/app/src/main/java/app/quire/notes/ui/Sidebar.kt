@@ -1,37 +1,32 @@
 package app.quire.notes.ui
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -64,22 +59,29 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Popup
-import androidx.compose.ui.window.PopupProperties
 import app.quire.notes.core.Md
 import app.quire.notes.core.Pins
+import app.quire.notes.core.SearchResult
+import app.quire.notes.state.OpenSel
 import app.quire.notes.state.Panel
 import app.quire.notes.state.QuireViewModel
 
@@ -100,8 +102,8 @@ private class TreeRow(
 }
 
 /**
- * The file tree, like treeRows() in the prototype. [inputIn] adds the new-folder field to that
- * folder. The [pinned] notes show in the Pinned group at the top, and not in their folders.
+ * The file tree. [inputIn] adds the new-folder field to that folder. The [pinned] notes show in the
+ * Pinned group at the top, and not in their folders.
  */
 private fun treeRows(
     folders: Collection<String>,
@@ -156,7 +158,7 @@ private class DragState {
     /** Where the new-folder field is. A touch anywhere else in the drawer cancels the field. */
     var fieldBounds by mutableStateOf<Rect?>(null)
 
-    /** Drop targets: folder path to its bounds. "" is the vault name at the top, which stands for the root. */
+    /** Drop targets: folder path to its bounds. "" is the folder name at the top, which stands for the root. */
     val targets = mutableStateMapOf<String, Rect>()
 
     /** The folder under the finger, or null. The note's own folder does not count. */
@@ -173,10 +175,14 @@ private class DragState {
     }
 }
 
+// The fill of a row starts at 8 dp, an arrow at 20 dp, and a name at 40 dp.
+private val EDGE = 8.dp
+private val ARROW = 32.dp
+private val STEP = 16.dp
+
 /** The content of the drawer. [tree] and [hits] are the places of the file tree and the search results. */
 @Composable
 fun Sidebar(vm: QuireViewModel, tree: LazyListState, hits: LazyListState) {
-    val c = LocalQ.current
     val v = vm.vault ?: return
     val drag = remember { DragState() }
     var origin by remember { mutableStateOf(Offset.Zero) }
@@ -194,163 +200,135 @@ fun Sidebar(vm: QuireViewModel, tree: LazyListState, hits: LazyListState) {
                 }
             }
     ) {
-    val keyboard = WindowInsets.ime.getBottom(LocalDensity.current) > 0
-    Column(Modifier.fillMaxSize().imePadding()) {
-        // The vault name opens the small vault menu. It is also the drop target for the root.
-        Box(Modifier.padding(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 6.dp)) {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .height(36.dp)
-                    .onGloballyPositioned { drag.targets[""] = it.boundsInRoot() }
-                    .background(if (drag.target == "") c.hover else Color.Transparent, RoundedCornerShape(7.dp))
-                    .tap(RoundedCornerShape(7.dp)) { vm.vaultMenu = !vm.vaultMenu }
-                    .padding(horizontal = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Txt(v.name, 14.sp, c.ink, Modifier.weight(1f), weight = FontWeight.W600, maxLines = 1)
-                QIcon(QIcons.CHEVRON_DOWN, 10f, 10.dp, 1.3f, c.mute)
-            }
-            if (vm.vaultMenu) VaultMenu(vm)
-        }
-        // Every box of the drawer starts at 8 dp and every text at 18 dp.
-        Row(Modifier.padding(start = 8.dp, end = 8.dp, bottom = 10.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-            listOf(Panel.Files to "files", Panel.Search to "search", Panel.Tags to "tags").forEach { (p, label) ->
-                val on = vm.leftPanel == p
-                Box(
-                    Modifier
-                        .height(28.dp)
-                        .background(if (on) c.act else Color.Transparent, RoundedCornerShape(6.dp))
-                        .tap(RoundedCornerShape(6.dp)) {
-                            if (p == Panel.Search) vm.searchFocusPending = true
-                            vm.leftPanel = p
-                        }
-                        .padding(horizontal = 10.dp),
-                    contentAlignment = Alignment.Center,
-                ) { Mono(label, 11.5.sp, if (on) c.ink else c.mute) }
+        Column(Modifier.fillMaxSize().imePadding()) {
+            if (vm.leftPanel == Panel.Search) {
+                SearchHead(vm)
+                SearchPanel(vm, hits)
+            } else {
+                FolderHead(vm, v.name, drag)
+                FilesPanel(vm, drag, tree)
             }
         }
-        Box(Modifier.weight(1f).fillMaxWidth()) {
-            when (vm.leftPanel) {
-                Panel.Files -> FilesPanel(vm, drag, tree)
-                Panel.Search -> SearchPanel(vm, hits)
-                Panel.Tags -> TagsPanel(vm)
-            }
-        }
-        // The keyboard takes the place of the actions, and the list ends above it.
-        if (!keyboard) {
-            Column(Modifier.padding(start = 8.dp, end = 8.dp, top = 6.dp, bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                SideAction("Quick switcher") { vm.openPalette("files") }
-                SideAction("All commands") { vm.openPalette("commands") }
-                SideAction("New note") {
-                    vm.drawerOpen = false
-                    vm.newNote()
-                }
-                SideAction("New folder") { vm.startNewFolder("") }
-                SideAction("Settings") { vm.openSettings() }
-            }
-        }
-    }
         // The note under the finger follows it while it moves.
         val dp = drag.path
         if (dp != null && drag.moved) {
-            val lift = with(LocalDensity.current) { 44.dp.roundToPx() }
+            val lift = with(LocalDensity.current) { 56.dp.roundToPx() }
             Box(
                 Modifier
                     .offset { IntOffset((drag.pos.x - origin.x).toInt() + 12, (drag.pos.y - origin.y).toInt() - lift) }
-                    .floating(RoundedCornerShape(7.dp), 10.dp)
-                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                    .widthIn(max = 240.dp)
+                    .floating(ROUND, 10.dp)
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+            ) { Txt(Md.base(dp), BODY, LocalQ.current.ink, maxLines = 1) }
+        }
+    }
+}
+
+/** The folder name, which opens the menu of the folder, and the search button. A note dropped on the name goes to the root. */
+@Composable
+private fun FolderHead(vm: QuireViewModel, name: String, drag: DragState) {
+    val c = LocalQ.current
+    Row(Modifier.fillMaxWidth().height(BAR).padding(horizontal = EDGE), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.weight(1f)) {
+            Row(
+                Modifier
+                    .height(TOUCH)
+                    .onGloballyPositioned { drag.targets[""] = it.boundsInRoot() }
+                    .background(if (drag.target == "") c.soft else Color.Transparent, ROUND)
+                    .tap(ROUND) { vm.vaultMenu = true }
+                    .padding(start = 12.dp, end = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Txt(Md.base(dp), 13.sp, c.ink, weight = FontWeight.W500, maxLines = 1)
+                Txt(name, TITLE, c.ink, Modifier.weight(1f, fill = false), weight = FontWeight.W600, maxLines = 1)
+                QIcon(QIcons.DOWN, 16.dp, c.hint, Modifier.padding(start = 4.dp))
             }
+            if (vm.vaultMenu) FolderMenu(vm)
         }
+        IconBtn(QIcons.SEARCH, "Search", color = c.hint) { vm.openSearch() }
     }
 }
 
 @Composable
-private fun SideAction(label: String, onClick: () -> Unit) {
-    val c = LocalQ.current
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .height(36.dp)
-            .tap(RoundedCornerShape(6.dp), onClick = onClick)
-            .padding(horizontal = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Txt(label, 13.sp, c.ink2, Modifier.weight(1f))
+private fun FolderMenu(vm: QuireViewModel) {
+    @Composable
+    fun item(label: String, run: () -> Unit) = MenuItem(label) {
+        vm.vaultMenu = false
+        run()
+    }
+    Menu({ vm.vaultMenu = false }) {
+        item("New folder") { vm.startNewFolder("") }
+        item("All commands…") { vm.openPalette("commands") }
+        item("Switch folder…") { vm.goWelcome() }
+        MenuLine()
+        item("Settings") { vm.openSettings() }
     }
 }
 
-@Composable
-private fun VaultMenu(vm: QuireViewModel) {
-    val c = LocalQ.current
-    val v = vm.vault ?: return
-    Popup(
-        offset = IntOffset(0, with(LocalDensity.current) { 40.dp.roundToPx() }),
-        onDismissRequest = { vm.vaultMenu = false },
-        properties = PopupProperties(focusable = true),
-    ) {
-        Column(
-            Modifier
-                .padding(start = 2.dp)
-                .width(240.dp)
-                .floating(RoundedCornerShape(9.dp))
-                .padding(5.dp)
-        ) {
-            Mono(v.path, 11.sp, c.mute, Modifier.padding(start = 10.dp, end = 10.dp, top = 7.dp, bottom = 8.dp), lineHeight = 16.sp)
-            MenuItem("Switch folder…") { vm.goWelcome() }
-            MenuItem("Settings") { vm.openSettings() }
-        }
-    }
-}
-
-@Composable
-internal fun MenuItem(label: String, modifier: Modifier = Modifier, color: Color = LocalQ.current.ink, onClick: () -> Unit) {
-    Box(
-        modifier
-            .fillMaxWidth()
-            .height(36.dp)
-            .tap(RoundedCornerShape(6.dp), onClick = onClick)
-            .padding(horizontal = 10.dp),
-        contentAlignment = Alignment.CenterStart,
-    ) { Txt(label, 13.sp, color) }
-}
+// ---- The tree --------------------------------------------------------------------------------
 
 @Composable
 private fun FilesPanel(vm: QuireViewModel, drag: DragState, list: LazyListState) {
-    val c = LocalQ.current
     val inputIn = vm.newFolderParent
     val pinned = remember(vm.pinned, vm.files.keys) { Pins.sorted(vm.pinned, vm.files.keys) }
     val rows = remember(vm.folders, vm.files.keys, vm.expanded, inputIn, pinned, vm.pinsOpen) {
         treeRows(vm.folders, vm.files.keys, vm.expanded, inputIn, pinned, vm.pinsOpen)
     }
-    var noteMenu by remember { mutableStateOf<String?>(null) }
-    var folderMenu by remember { mutableStateOf<String?>(null) }
+    // A pinned note shows its folder only when another pinned note has the same name.
+    val twins = remember(pinned) { pinned.groupBy { Md.base(it) }.filterValues { it.size > 1 }.keys }
+    val lastPin = rows.indexOfLast { it.kind == ROW_PINS || it.kind == ROW_PINNED }
+    // The note or the folder whose menu is open. A pinned note is not in its folder, so one path has one row.
+    var menu by remember { mutableStateOf<String?>(null) }
     if (rows.isEmpty()) {
-        Txt("No notes yet.", 13.sp, c.mute, Modifier.padding(horizontal = 18.dp, vertical = 6.dp))
+        Quiet("No notes yet", Modifier.padding(horizontal = EDGE))
         return
     }
-    // The list keeps its first visible row in place, so the field of a new folder above that row is out of view.
+    // The list keeps its first visible row in place. At its top, a new row over that one must show,
+    // such as the group of the first pinned note.
+    DisposableEffect(rows) {
+        if (!list.canScrollBackward) list.requestScrollToItem(0)
+        onDispose { }
+    }
+    // Lower in the list, the field of a new folder can be out of view.
     LaunchedEffect(inputIn) {
         val i = rows.indexOfFirst { it.kind == ROW_INPUT }
         if (i < 0) return@LaunchedEffect
         withFrameNanos { }
         if (list.layoutInfo.visibleItemsInfo.none { it.index == i }) list.scrollToItem((i - 1).coerceAtLeast(0))
     }
-    LazyColumn(Modifier.fillMaxSize(), state = list) {
+    LazyColumn(Modifier.fillMaxSize().fadeEnds(list, LocalQ.current.raised), state = list, contentPadding = PaddingValues(bottom = 16.dp)) {
         items(rows, key = { r -> listOf("f:", "d:", "n:", "g:", "p:")[r.kind] + r.path }) { r ->
-            when (r.kind) {
-                ROW_INPUT -> NewFolderRow(vm, r.depth, drag)
-                ROW_PINS -> PinsRow(vm, r, pinned.size)
-                ROW_PINNED -> NoteRow(vm, r, drag, noteMenu == "pin:" + r.path, { noteMenu = "pin:" + r.path }, { noteMenu = null }, Pins.folderLabel(r.path))
-                ROW_FOLDER -> FolderRow(vm, r, drag, folderMenu == r.path, { folderMenu = r.path }, { folderMenu = null })
-                else -> NoteRow(vm, r, drag, noteMenu == r.path, { noteMenu = r.path }, { noteMenu = null })
+            Column {
+                when (r.kind) {
+                    ROW_INPUT -> NewFolderRow(vm, r.depth, drag)
+                    ROW_PINS -> PinsRow(vm, r, pinned.size)
+                    ROW_FOLDER -> FolderRow(vm, r, drag, menu == r.path, { menu = r.path }, { menu = null })
+                    else -> NoteRow(
+                        vm, r, drag, menu == r.path, { menu = r.path }, { menu = null },
+                        if (r.kind == ROW_PINNED && r.name in twins) Pins.folderLabel(r.path) else "",
+                    )
+                }
+                // The Pinned group ends with a space.
+                if (lastPin >= 0 && rows.getOrNull(lastPin) === r) Spacer(Modifier.height(16.dp))
             }
         }
-        item { Spacer(Modifier.height(12.dp)) }
     }
+}
+
+/** The place of a row at its level in the tree. */
+private fun Modifier.level(depth: Int) = padding(start = STEP * depth + ARROW)
+
+/** The arrow of a folder, before its name. It points down while the folder is open. */
+@Composable
+private fun BoxScope.Arrow(r: TreeRow) {
+    val turn by animateFloatAsState(if (r.open) 90f else 0f, tween(120), label = "arrow")
+    // The point of the arrow stands at 20 dp, under the first letter of the folder name.
+    QIcon(QIcons.RIGHT, 16.dp, LocalQ.current.hint, Modifier.align(Alignment.CenterStart).offset(x = STEP * r.depth + 6.dp).rotate(turn))
+}
+
+/** The words of a menu stand under the name of its row. */
+@Composable
+private fun BoxScope.RowMenu(depth: Int, content: @Composable () -> Unit) {
+    Box(Modifier.matchParentSize().padding(start = EDGE + STEP * depth + ARROW - 18.dp)) { content() }
 }
 
 @Composable
@@ -358,72 +336,62 @@ private fun FolderRow(vm: QuireViewModel, r: TreeRow, drag: DragState, menu: Boo
     val c = LocalQ.current
     DisposableEffect(r.path) { onDispose { drag.targets.remove(r.path) } }
     Box {
-        Row(
+        Box(
             Modifier
-                .padding(horizontal = 8.dp)
+                .padding(horizontal = EDGE)
                 .fillMaxWidth()
-                .height(32.dp)
+                .height(TOUCH)
                 .onGloballyPositioned { drag.targets[r.path] = it.boundsInRoot() }
-                .background(if (drag.target == r.path) c.hover else Color.Transparent, RoundedCornerShape(6.dp))
-                .tap(RoundedCornerShape(6.dp), onLongClick = openMenu) { vm.toggleFolder(r.path) }
-                .padding(start = (8 + r.depth * 20).dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                .background(if (drag.target == r.path) c.soft else Color.Transparent, ROUND)
+                .tap(ROUND, longLabel = "Show the menu", onLongClick = openMenu) { vm.toggleFolder(r.path) }
+                .semantics { stateDescription = if (r.open) "Open" else "Closed" },
         ) {
-            Box(Modifier.width(12.dp), contentAlignment = Alignment.Center) {
-                QIcon(QIcons.CHEVRON_RIGHT, 8f, 8.dp, 1.4f, c.mute, Modifier.rotate(if (r.open) 90f else 0f))
+            Arrow(r)
+            Row(Modifier.fillMaxSize().level(r.depth), verticalAlignment = Alignment.CenterVertically) {
+                RowName(r.name, false)
+                // An open folder takes a new note. The menu of a closed folder makes one too.
+                if (r.open) IconBtn(QIcons.PLUS, "New note in ${r.name}", size = 16.dp, color = c.hint) { vm.newNote(inFolder = r.path) }
             }
-            QIcon(if (r.open) QIcons.FOLDER_OPEN else QIcons.FOLDER_CLOSED, 16f, 15.dp, 1.25f, c.mute)
-            Txt(r.name, 13.5.sp, c.ink2, Modifier.weight(1f), weight = FontWeight.W500, maxLines = 1)
-            // A new note in this folder, like "New note" but with the folder already picked.
-            Box(
-                Modifier.size(32.dp).tap(RoundedCornerShape(6.dp)) { vm.newNote(inFolder = r.path) },
-                contentAlignment = Alignment.Center,
-            ) { QIcon(QIcons.PLUS, 12f, 12.dp, 1.3f, c.mute) }
         }
-        if (menu) {
-            var asking by remember { mutableStateOf(false) }
-            val close = {
-                asking = false
-                closeMenu()
-            }
-            RowMenu(close) {
-                if (!asking) {
-                    MenuItem("New note here") {
-                        close()
-                        vm.newNote(inFolder = r.path)
-                    }
-                    MenuItem("New folder here") {
-                        close()
-                        vm.startNewFolder(r.path)
-                    }
-                    MenuLine()
-                    MenuItem("Delete folder", color = c.err) {
-                        // A folder without notes goes at once. A folder with notes asks first.
-                        if (vm.notesIn(r.path) == 0) {
-                            close()
-                            vm.deleteFolder(r.path)
-                        } else {
-                            asking = true
-                        }
-                    }
-                } else {
-                    val n = vm.notesIn(r.path)
-                    Txt(
-                        "Move ${r.name} and its $n ${if (n == 1) "note" else "notes"} to the trash?",
-                        13.sp, c.ink2, Modifier.padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 6.dp), lineHeight = 18.sp,
-                    )
-                    Row {
-                        MenuItem("Cancel", Modifier.weight(1f)) { close() }
-                        MenuItem("Delete", Modifier.weight(1f), color = c.err) {
-                            close()
-                            vm.deleteFolder(r.path)
-                        }
-                    }
-                }
+        if (menu) RowMenu(r.depth) { FolderRowMenu(vm, r, closeMenu) }
+    }
+}
+
+@Composable
+private fun FolderRowMenu(vm: QuireViewModel, r: TreeRow, close: () -> Unit) {
+    var asking by remember { mutableStateOf(false) }
+    val n = vm.notesIn(r.path)
+    Menu(close) {
+        if (asking) {
+            DeleteQuestion("Move ${r.name} and its $n ${if (n == 1) "note" else "notes"} to the trash?", close) { vm.deleteFolder(r.path) }
+            return@Menu
+        }
+        MenuItem("New note here") {
+            close()
+            vm.newNote(inFolder = r.path)
+        }
+        MenuItem("New folder here") {
+            close()
+            vm.startNewFolder(r.path)
+        }
+        MenuLine()
+        MenuItem("Delete folder", color = LocalQ.current.err) {
+            // A folder without notes goes at once. A folder with notes asks first.
+            if (n == 0) {
+                close()
+                vm.deleteFolder(r.path)
+            } else {
+                asking = true
             }
         }
     }
+}
+
+/** The name of a row. The note on screen has the ink colour, and the rest is quiet. */
+@Composable
+private fun RowScope.RowName(name: String, on: Boolean) {
+    val c = LocalQ.current
+    Txt(name, BODY, if (on) c.ink else c.hint, Modifier.weight(1f), weight = if (on) FontWeight.W500 else FontWeight.W400, maxLines = 1)
 }
 
 @Composable
@@ -434,26 +402,36 @@ private fun NoteRow(
     menu: Boolean,
     openMenu: () -> Unit,
     closeMenu: () -> Unit,
-    folderLabel: String = "",
+    folder: String,
 ) {
     val c = LocalQ.current
     val on = r.path == vm.active
     val haptics = LocalHapticFeedback.current
     var coords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    // A scroll starts with a touch too, so the fill waits a moment.
+    var pressed by remember { mutableStateOf(false) }
+    val fill by animateFloatAsState(if (pressed) 1f else 0f, tween(60, delayMillis = if (pressed) 60 else 0), label = "press")
     val lifted = drag.path == r.path && drag.moved
     Box {
         Row(
             Modifier
-                .padding(horizontal = 8.dp)
+                .padding(horizontal = EDGE)
                 .fillMaxWidth()
-                .height(32.dp)
+                .height(TOUCH)
                 .onGloballyPositioned { coords = it }
                 .alpha(if (lifted) 0.45f else 1f)
-                .background(if (on) c.act else Color.Transparent, RoundedCornerShape(6.dp))
+                .background(c.act.copy(alpha = c.act.alpha * fill), ROUND)
+                .semantics(mergeDescendants = true) {
+                    role = Role.Button
+                    selected = on
+                    onClick("Open") { vm.openFile(r.path); true }
+                    onLongClick("Show the menu") { openMenu(); true }
+                }
                 .pointerInput(r.path) {
                     // A tap opens the note. A long-press lifts it: drag it onto a folder, or let go for the menu.
                     awaitEachGesture {
                         val down = awaitFirstDown()
+                        pressed = true
                         val slop = viewConfiguration.touchSlop
                         val early: Boolean? = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
                             var result: Boolean? = null
@@ -469,6 +447,7 @@ private fun NoteRow(
                             }
                             result
                         }
+                        pressed = early == null
                         if (early == true) {
                             vm.openFile(r.path)
                             return@awaitEachGesture
@@ -492,6 +471,7 @@ private fun NoteRow(
                                 drag.pos = at?.localToRoot(ch.position) ?: drag.pos
                             }
                         }
+                        pressed = false
                         val target = drag.target
                         val moved = drag.moved
                         drag.clear()
@@ -501,16 +481,34 @@ private fun NoteRow(
                         }
                     }
                 }
-                .padding(start = (8 + r.depth * 20).dp, end = 8.dp),
+                .level(r.depth)
+                .padding(end = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Spacer(Modifier.width(12.dp))
-            Txt(r.name, 13.5.sp, if (on) c.ink else c.ink2, Modifier.weight(1f), weight = if (on) FontWeight.W500 else FontWeight.W400, maxLines = 1)
-            // A pinned note from a folder shows the name of the folder at the right.
-            if (folderLabel.isNotEmpty()) Mono(folderLabel, 11.sp, c.mute, Modifier.widthIn(max = 120.dp), maxLines = 1)
+            RowName(r.name, on)
+            if (folder.isNotEmpty()) Txt(folder, SMALL, c.hint, Modifier.padding(start = 8.dp).widthIn(max = 100.dp), maxLines = 1)
         }
-        if (menu) NoteMenu(vm, r.path, onTab = false, onDismiss = closeMenu)
+        if (menu) RowMenu(r.depth) { NoteMenu(vm, r.path, MenuFrom.Tree, onDismiss = closeMenu) }
+    }
+}
+
+/** The head of the Pinned group, which opens and closes as a folder does. */
+@Composable
+private fun PinsRow(vm: QuireViewModel, r: TreeRow, count: Int) {
+    val label = "$count pinned ${if (count == 1) "note" else "notes"}"
+    Box(
+        Modifier
+            .padding(horizontal = EDGE)
+            .fillMaxWidth()
+            .height(TOUCH)
+            .tap(ROUND) { vm.togglePinsOpen() }
+            .semantics {
+                contentDescription = label
+                stateDescription = if (r.open) "Open" else "Closed"
+            },
+    ) {
+        Arrow(r)
+        Row(Modifier.fillMaxSize().level(0), verticalAlignment = Alignment.CenterVertically) { RowName(r.name, false) }
     }
 }
 
@@ -528,67 +526,41 @@ private fun NewFolderRow(vm: QuireViewModel, depth: Int, drag: DragState) {
             // Not attached yet.
         }
     }
-    Row(
-        Modifier
-            .padding(horizontal = 8.dp)
+    BasicTextField(
+        value = vm.newFolderName,
+        onValueChange = { vm.newFolderName = it },
+        singleLine = true,
+        textStyle = TextStyle(fontFamily = QFonts.sans, fontSize = BODY, color = c.ink),
+        cursorBrush = SolidColor(c.acc),
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done, autoCorrectEnabled = false),
+        keyboardActions = KeyboardActions(onDone = { vm.commitNewFolder() }),
+        modifier = Modifier
+            .padding(start = STEP * depth + ARROW, end = EDGE)
             .fillMaxWidth()
-            .height(32.dp)
             .onGloballyPositioned { drag.fieldBounds = it.boundsInRoot() }
-            .padding(start = (8 + depth * 20).dp, end = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        Spacer(Modifier.width(12.dp))
-        QIcon(QIcons.FOLDER_CLOSED, 16f, 15.dp, 1.25f, c.mute)
-        BasicTextField(
-            value = vm.newFolderName,
-            onValueChange = { vm.newFolderName = it },
-            singleLine = true,
-            textStyle = TextStyle(fontFamily = QFonts.sans, fontSize = 13.5.sp, color = c.ink),
-            cursorBrush = SolidColor(c.acc),
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done, autoCorrectEnabled = false),
-            keyboardActions = KeyboardActions(onDone = { vm.commitNewFolder() }),
-            modifier = Modifier
-                .weight(1f)
-                .background(c.soft, RoundedCornerShape(5.dp))
-                .padding(horizontal = 5.dp, vertical = 4.dp)
-                .focusRequester(fr)
-                .onFocusChanged {
-                    if (it.isFocused) hadFocus = true else if (hadFocus) vm.cancelNewFolder()
-                },
-            decorationBox = { inner ->
-                if (vm.newFolderName.text.isEmpty()) Txt("Folder name", 13.5.sp, c.mute)
+            .semantics { contentDescription = "Folder name" }
+            .focusRequester(fr)
+            .onFocusChanged { if (it.isFocused) hadFocus = true else if (hadFocus) vm.cancelNewFolder() },
+        decorationBox = { inner ->
+            Box(Modifier.height(TOUCH).padding(vertical = 3.dp).background(c.act, ROUND).padding(horizontal = 8.dp), contentAlignment = Alignment.CenterStart) {
+                if (vm.newFolderName.text.isEmpty()) Txt("Folder name", BODY, c.hint)
                 inner()
-            },
-        )
-    }
+            }
+        },
+    )
 }
 
-/** A small menu under a tree row, styled like the vault menu. */
-@Composable
-internal fun RowMenu(onDismiss: () -> Unit, at: IntOffset? = null, content: @Composable ColumnScope.() -> Unit) {
-    val c = LocalQ.current
-    // Under the row by default. [at] puts the menu at a point of the parent, such as a long-press point.
-    Popup(
-        offset = at ?: IntOffset(with(LocalDensity.current) { 24.dp.roundToPx() }, with(LocalDensity.current) { 34.dp.roundToPx() }),
-        onDismissRequest = onDismiss,
-        properties = PopupProperties(focusable = true),
-    ) {
-        Column(
-            Modifier
-                .width(220.dp)
-                .floating(RoundedCornerShape(9.dp))
-                .padding(5.dp),
-            content = content,
-        )
-    }
-}
+// ---- The search ------------------------------------------------------------------------------
 
+/** The search field in place of the folder name. The words of the last search are selected, so new ones replace them. */
 @Composable
-private fun SearchPanel(vm: QuireViewModel, list: LazyListState) {
+private fun SearchHead(vm: QuireViewModel) {
     val c = LocalQ.current
     val fr = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
+    var typed by remember { mutableStateOf(TextFieldValue(vm.query, TextRange(0, vm.query.length))) }
+    // A press on a tag changes the words from outside of the field.
+    val shown = if (typed.text == vm.query) typed else TextFieldValue(vm.query, TextRange(vm.query.length))
     LaunchedEffect(vm.searchFocusPending) {
         if (vm.searchFocusPending) {
             try {
@@ -599,149 +571,94 @@ private fun SearchPanel(vm: QuireViewModel, list: LazyListState) {
             vm.searchFocusPending = false
         }
     }
+    Row(Modifier.fillMaxWidth().height(BAR).padding(start = 20.dp, end = EDGE), verticalAlignment = Alignment.CenterVertically) {
+        BasicTextField(
+            value = shown,
+            onValueChange = {
+                typed = it
+                vm.query = it.text
+            },
+            singleLine = true,
+            textStyle = TextStyle(fontFamily = QFonts.sans, fontSize = TITLE, color = c.ink),
+            cursorBrush = SolidColor(c.acc),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search, autoCorrectEnabled = false),
+            keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
+            modifier = Modifier.weight(1f).semantics { contentDescription = "Search notes" }.focusRequester(fr),
+            decorationBox = { inner ->
+                Box(Modifier.height(TOUCH), contentAlignment = Alignment.CenterStart) {
+                    if (shown.text.isEmpty()) Txt("Search notes", TITLE, c.hint, maxLines = 1)
+                    inner()
+                }
+            },
+        )
+        IconBtn(QIcons.CLOSE, "Close search", color = c.hint) { vm.closeSearch() }
+    }
+}
+
+/** The notes that hold the words in the field. Under an empty field it is the list of tags. */
+@Composable
+private fun SearchPanel(vm: QuireViewModel, list: LazyListState) {
+    val c = LocalQ.current
     val q = vm.query.trim()
     val results = remember(vm.files, q) { if (q.isEmpty()) emptyList() else Md.search(vm.files, q) }
-    val total = results.sumOf { it.hits.size }
-    val summary = when {
-        q.isEmpty() -> "Searches every note in this folder"
-        results.isEmpty() -> "No matches"
-        else -> "$total ${if (total == 1) "match" else "matches"} in ${results.size} ${if (results.size == 1) "note" else "notes"}"
-    }
-    LazyColumn(Modifier.fillMaxSize(), state = list) {
-        item {
-            Column(Modifier.padding(horizontal = 8.dp)) {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(36.dp)
-                        .border(1.dp, c.line, RoundedCornerShape(7.dp))
-                        .background(c.bg, RoundedCornerShape(7.dp))
-                        .padding(start = 10.dp, end = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    QIcon(QIcons.SEARCH, 16f, 13.dp, 1.5f, c.mute)
-                    Box(Modifier.weight(1f)) {
-                        BasicTextField(
-                            value = vm.query,
-                            onValueChange = { vm.query = it },
-                            singleLine = true,
-                            textStyle = TextStyle(fontFamily = QFonts.sans, fontSize = 13.sp, color = c.ink),
-                            cursorBrush = SolidColor(c.acc),
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search, autoCorrectEnabled = false),
-                            keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
-                            modifier = Modifier.fillMaxWidth().focusRequester(fr),
-                            decorationBox = { inner ->
-                                if (vm.query.isEmpty()) Txt("Search notes", 13.sp, c.mute)
-                                inner()
-                            },
-                        )
-                    }
-                    if (vm.query.isNotEmpty()) {
-                        Box(Modifier.size(24.dp).tap(RoundedCornerShape(5.dp)) { vm.query = "" }, contentAlignment = Alignment.Center) {
-                            QIcon(QIcons.CLOSE, 8f, 8.dp, 1.3f, c.mute)
-                        }
-                    }
-                }
-                Mono(summary, 11.sp, c.mute, Modifier.padding(start = 10.dp, end = 10.dp, top = 10.dp, bottom = 4.dp))
-            }
-        }
-        items(results, key = { it.path }) { r ->
-            Column(Modifier.padding(vertical = 6.dp)) {
-                val first = r.hits.firstOrNull()
-                Row(
-                    Modifier
-                        .padding(horizontal = 8.dp)
-                        .fillMaxWidth()
-                        .tap(RoundedCornerShape(6.dp)) {
-                            if (first != null) vm.openFile(r.path, app.quire.notes.state.OpenSel(first.pos, first.pos + first.len, first.li, forceSource = true, hit = true))
-                            else vm.openFile(r.path)
-                        }
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Txt(Md.base(r.path), 13.sp, c.ink, Modifier.widthIn(max = 170.dp), weight = FontWeight.W600, maxLines = 1)
-                    Mono(Md.dir(r.path), 11.sp, c.mute, Modifier.weight(1f), maxLines = 1)
-                    if (r.hits.isNotEmpty()) Mono(r.hits.size.toString(), 11.sp, c.mute)
-                }
-                r.hits.take(4).forEach { ht ->
-                    val (pre, match, post) = Md.excerpt(ht.ln, ht.i, ht.i + ht.len)
-                    val text = buildAnnotatedString {
-                        append(pre)
-                        withStyle(SpanStyle(background = c.soft, color = c.ink)) { append(match) }
-                        append(post)
-                    }
-                    Box(
-                        Modifier
-                            .padding(horizontal = 8.dp, vertical = 1.dp)
-                            .fillMaxWidth()
-                            .tap(RoundedCornerShape(6.dp)) {
-                                vm.openFile(r.path, app.quire.notes.state.OpenSel(ht.pos, ht.pos + ht.len, ht.li, forceSource = true, hit = true))
-                            }
-                            .padding(horizontal = 10.dp, vertical = 5.dp)
-                    ) {
-                        BasicText(
-                            text,
-                            style = TextStyle(fontFamily = QFonts.sans, fontSize = 12.5.sp, lineHeight = 18.sp, color = c.ink2),
-                            overflow = TextOverflow.Clip,
-                        )
-                    }
-                }
-                if (r.hits.size > 4) Mono("+ ${r.hits.size - 4} more", 11.sp, c.mute, Modifier.padding(horizontal = 18.dp, vertical = 4.dp))
-            }
-        }
-        item { Spacer(Modifier.height(12.dp)) }
-    }
-}
-
-@Composable
-private fun TagsPanel(vm: QuireViewModel) {
-    val c = LocalQ.current
     val tags = remember(vm.files) { Md.tags(vm.files) }
-    if (tags.isEmpty()) {
-        Txt("No tags yet. Write #something in a note.", 13.sp, c.mute, Modifier.padding(horizontal = 18.dp, vertical = 6.dp), lineHeight = 19.sp)
-        return
-    }
-    LazyColumn(Modifier.fillMaxSize()) {
-        items(tags, key = { it.tag }) { t ->
-            Row(
-                Modifier
-                    .padding(horizontal = 8.dp)
-                    .fillMaxWidth()
-                    .height(32.dp)
-                    .tap(RoundedCornerShape(6.dp)) { vm.searchTag(t.tag) }
-                    .padding(horizontal = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Mono("#" + t.tag, 12.5.sp, c.acc, Modifier.weight(1f))
-                Mono(t.n.toString(), 11.sp, c.mute)
+    val total = results.sumOf { it.hits.size }
+    LazyColumn(Modifier.fillMaxSize().fadeEnds(list, c.raised).padding(horizontal = EDGE), state = list, contentPadding = PaddingValues(bottom = 16.dp)) {
+        if (q.isEmpty()) {
+            if (tags.isEmpty()) item { Quiet("Search the notes of this folder. A #tag in a note shows here.") }
+            items(tags, key = { "#" + it.tag }) { t ->
+                Row(
+                    Modifier.fillMaxWidth().height(TOUCH).tap(ROUND) { vm.searchTag(t.tag) }.padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RowName("#" + t.tag, false)
+                    Txt(t.n.toString(), SMALL, c.hint)
+                }
             }
+            return@LazyColumn
         }
+        item {
+            Quiet(
+                if (results.isEmpty()) "No matches"
+                else "$total ${if (total == 1) "match" else "matches"} in ${results.size} ${if (results.size == 1) "note" else "notes"}"
+            )
+        }
+        items(results, key = { it.path }) { r -> Result(vm, r) }
     }
 }
 
-/** The head of the Pinned group: a folder row with a pin in place of the folder icon. */
+/** How many matches of a note show their words. */
+private const val EXCERPTS = 3
+
 @Composable
-private fun PinsRow(vm: QuireViewModel, r: TreeRow, count: Int) {
+private fun Result(vm: QuireViewModel, r: SearchResult) {
     val c = LocalQ.current
-    val label = "$count pinned ${if (count == 1) "note" else "notes"}"
-    Row(
-        Modifier
-            .padding(horizontal = 8.dp)
-            .fillMaxWidth()
-            .height(32.dp)
-            .tap(RoundedCornerShape(6.dp)) { vm.togglePinsOpen() }
-            .semantics { contentDescription = label }
-            .padding(start = 8.dp, end = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        Box(Modifier.width(12.dp), contentAlignment = Alignment.Center) {
-            QIcon(QIcons.CHEVRON_RIGHT, 8f, 8.dp, 1.4f, c.mute, Modifier.rotate(if (r.open) 90f else 0f))
+    Column(Modifier.padding(bottom = 8.dp)) {
+        val first = r.hits.firstOrNull()?.let { OpenSel(it.pos, it.pos + it.len, it.li, forceSource = true, hit = true) }
+        Row(
+            // The name stands near the words under it.
+            Modifier.fillMaxWidth().height(TOUCH).tap(ROUND) { vm.openFile(r.path, first) }.padding(start = 12.dp, end = 12.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.Bottom,
+        ) {
+            RowName(Md.base(r.path), true)
+            if (r.hits.size > 1) Txt(r.hits.size.toString(), SMALL, c.hint, Modifier.padding(start = 8.dp))
         }
-        QIcon(QIcons.PIN, 16f, 15.dp, 1.25f, c.mute)
-        Txt(r.name, 13.5.sp, c.ink2, Modifier.weight(1f), weight = FontWeight.W500, maxLines = 1)
+        r.hits.take(EXCERPTS).forEach { h ->
+            val (pre, match, post) = Md.excerpt(h.ln, h.i, h.i + h.len)
+            val text = buildAnnotatedString {
+                append(pre)
+                withStyle(SpanStyle(background = c.soft, color = c.ink)) { append(match) }
+                append(post)
+            }
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 40.dp)
+                    .tap(ROUND) { vm.openFile(r.path, OpenSel(h.pos, h.pos + h.len, h.li, forceSource = true, hit = true)) }
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) { BasicText(text, style = TextStyle(fontFamily = QFonts.sans, fontSize = 14.sp, lineHeight = 20.sp, color = c.hint)) }
+        }
+        if (r.hits.size > EXCERPTS) Txt("${r.hits.size - EXCERPTS} more", SMALL, c.hint, Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
     }
 }
-

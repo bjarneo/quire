@@ -1,9 +1,14 @@
 package app.quire.notes.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.gestures.BringIntoViewSpec
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,15 +16,14 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -30,14 +34,20 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -48,11 +58,17 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -61,22 +77,30 @@ import app.quire.notes.core.Sync
 import app.quire.notes.core.SyncField
 import app.quire.notes.core.Themes
 import app.quire.notes.core.sync.SyncEngine
-import app.quire.notes.data.Settings
 import app.quire.notes.state.QuireViewModel
 
-private val sections = listOf(
-    "appearance" to "Appearance",
-    "editor" to "Editor",
-    "files" to "Files & links",
-    "sync" to "Sync & backup",
-)
+/** The field that takes the keyboard comes into view with [margin] over and under it. */
+@OptIn(ExperimentalFoundationApi::class)
+private class WithMargin(val margin: Float) : BringIntoViewSpec {
+    override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float =
+        super.calculateScrollDistance(offset - margin, size + 2 * margin, containerSize)
+}
 
-/** Settings as a full screen. The section list from the prototype runs across the top. */
+/** The settings on the whole screen: one page with four groups. */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun SettingsScreen(vm: QuireViewModel) {
     val c = LocalQ.current
     BackHandler { vm.settingsOpen = false }
-    val sec = sections.find { it.first == vm.setSec } ?: sections[0]
+    val scroll = rememberScrollState()
+    // A failed sync opens the page at the sync settings.
+    var syncAt by remember { mutableIntStateOf(-1) }
+    LaunchedEffect(vm.settingsAtSync, syncAt) {
+        if (vm.settingsAtSync && syncAt >= 0) {
+            scroll.scrollTo(syncAt)
+            vm.settingsAtSync = false
+        }
+    }
     Column(
         Modifier
             .fillMaxSize()
@@ -84,178 +108,177 @@ fun SettingsScreen(vm: QuireViewModel) {
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
             .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime).only(WindowInsetsSides.Bottom))
     ) {
-        Column(Modifier.fillMaxWidth().background(c.side).statusBarsPadding()) {
-            Row(
-                Modifier.fillMaxWidth().height(44.dp).padding(start = 20.dp, end = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Label("settings", Modifier.weight(1f))
-                IconBtn(QIcons.CLOSE, viewport = 8f, iconSize = 10.dp, stroke = 1.2f) { vm.settingsOpen = false }
-            }
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(start = 10.dp, end = 10.dp, bottom = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                sections.forEach { (id, label) ->
-                    val on = id == sec.first
-                    Box(
-                        Modifier
-                            .height(32.dp)
-                            .background(if (on) c.act else Color.Transparent, RoundedCornerShape(6.dp))
-                            .tap(RoundedCornerShape(6.dp)) { vm.setSec = id }
-                            .padding(horizontal = 10.dp),
-                        contentAlignment = Alignment.Center,
-                    ) { Txt(label, 13.5.sp, if (on) c.ink else c.ink2, weight = if (on) FontWeight.W500 else FontWeight.W400, maxLines = 1) }
-                }
-            }
+        Row(Modifier.fillMaxWidth().statusBarsPadding().height(BAR).padding(start = 20.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Txt("Settings", TITLE, c.ink, Modifier.weight(1f).semantics { heading() }, weight = FontWeight.W600)
+            IconBtn(QIcons.CLOSE, "Close settings") { vm.settingsOpen = false }
         }
-        Hairline(Modifier.fillMaxWidth())
-        // Each section starts at its top, not where the last one was scrolled to.
-        key(sec.first) {
+        val margin = with(LocalDensity.current) { 40.dp.toPx() }
+        CompositionLocalProvider(LocalBringIntoViewSpec provides remember(margin) { WithMargin(margin) }) {
             Column(
-                Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(start = 20.dp, end = 20.dp, bottom = 28.dp)
+                Modifier.weight(1f).fillMaxWidth().fadeEnds(scroll, c.bg).verticalScroll(scroll).padding(start = 8.dp, end = 8.dp, bottom = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Txt(sec.second, 17.sp, c.ink, Modifier.padding(top = 20.dp, bottom = 18.dp), weight = FontWeight.W600)
-                when (sec.first) {
-                    "appearance" -> Appearance(vm)
-                    "editor" -> EditorSection(vm)
-                    "files" -> FilesSection(vm)
-                    else -> SyncSection(vm)
-                }
+                Group("Appearance") { Appearance(vm) }
+                Group("Editor") { EditorGroup(vm) }
+                Group("Files & links") { FilesGroup(vm) }
+                Group("Sync & backup", Modifier.onGloballyPositioned { syncAt = it.positionInParent().y.toInt() }) { SyncGroup(vm) }
             }
         }
     }
 }
 
-/** One row: label and description on the left, a control on the right, with a rule on top. */
-@Composable
-private fun SetRow(label: String, desc: String? = null, control: @Composable () -> Unit) {
-    val c = LocalQ.current
-    Hairline(Modifier.fillMaxWidth())
-    // On a narrow screen a wide control moves under its label.
-    Layout(
-        content = {
-            Column {
-                Txt(label, 14.sp, c.ink, weight = FontWeight.W500)
-                if (desc != null) Txt(desc, 12.5.sp, c.mute, Modifier.padding(top = 3.dp), lineHeight = 18.sp)
-            }
-            Box { control() }
-        },
-        modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp),
-    ) { m, cs ->
-        val w = cs.maxWidth
-        val ctl = m[1].measure(Constraints(maxWidth = w))
-        if (ctl.width > w * 0.55f) {
-            val txt = m[0].measure(Constraints(maxWidth = w))
-            val gap = 12.dp.roundToPx()
-            layout(w, txt.height + gap + ctl.height) {
-                txt.place(0, 0)
-                ctl.place(0, txt.height + gap)
-            }
-        } else {
-            val txt = m[0].measure(Constraints(maxWidth = (w - ctl.width - 20.dp.roundToPx()).coerceAtLeast(0)))
-            val h = maxOf(txt.height, ctl.height)
-            layout(w, h) {
-                txt.place(0, (h - txt.height) / 2)
-                ctl.place(w - ctl.width, (h - ctl.height) / 2)
-            }
-        }
-    }
-}
+// ---- Lines -----------------------------------------------------------------------------------
 
 @Composable
-private fun SetBlock(label: String, desc: String? = null, top: Dp = 16.dp, content: @Composable ColumnScope.() -> Unit) {
-    val c = LocalQ.current
-    Hairline(Modifier.fillMaxWidth())
-    Column(Modifier.fillMaxWidth().padding(top = top, bottom = 16.dp)) {
-        Txt(label, 14.sp, c.ink, weight = FontWeight.W500)
-        if (desc != null) Txt(desc, 12.5.sp, c.mute, Modifier.padding(top = 3.dp), lineHeight = 18.sp)
+private fun Group(title: String, modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+    Column(modifier.widthIn(max = 560.dp).fillMaxWidth().padding(top = 8.dp, bottom = 24.dp)) {
+        Txt(title, BODY, LocalQ.current.ink, Modifier.padding(horizontal = 12.dp, vertical = 8.dp).semantics { heading() }, weight = FontWeight.W600)
         content()
     }
 }
 
-private fun <T> opts(cur: T, vararg o: Pair<T, String>, set: (T) -> Unit) = o.map { (v, label) -> SegOpt(label, cur == v) { set(v) } }
+@Composable
+private fun Name(name: String, note: String?) {
+    val c = LocalQ.current
+    Column(Modifier.padding(vertical = 8.dp)) {
+        Txt(name, BODY, c.ink, lineHeight = 21.sp)
+        if (note != null) Txt(note, SMALL, c.mute, Modifier.padding(top = 2.dp), lineHeight = 18.sp)
+    }
+}
+
+/**
+ * One line: its name at the left, with a [note] under it when the name does not say enough, and
+ * its control at the right. A wide control goes under the name. The control has an empty space of
+ * [bleed] at its sides, which stands outside of the text, so its words line up with the names.
+ */
+@Composable
+private fun Line(name: String, modifier: Modifier = Modifier, note: String? = null, bleed: Dp = 0.dp, control: @Composable () -> Unit) {
+    Layout(
+        content = {
+            Name(name, note)
+            Box { control() }
+        },
+        modifier = modifier.fillMaxWidth().padding(horizontal = 12.dp),
+    ) { m, cs ->
+        val w = cs.maxWidth
+        val out = bleed.roundToPx()
+        val gap = 16.dp.roundToPx()
+        val least = TOUCH.roundToPx()
+        val ctl = m[1].measure(Constraints(maxWidth = w + 2 * out))
+        val taken = ctl.width - out + gap
+        if (m[0].maxIntrinsicWidth(Constraints.Infinity) + taken <= w || ctl.width <= w * 0.46f) {
+            val txt = m[0].measure(Constraints(maxWidth = (w - taken).coerceAtLeast(0)))
+            val h = maxOf(txt.height, ctl.height, least)
+            layout(w, h) {
+                txt.placeRelative(0, (h - txt.height) / 2)
+                ctl.placeRelative(w - ctl.width + out, (h - ctl.height) / 2)
+            }
+        } else {
+            val txt = m[0].measure(Constraints(maxWidth = w))
+            layout(w, txt.height + ctl.height + 6.dp.roundToPx()) {
+                txt.placeRelative(0, 0)
+                ctl.placeRelative(-out, txt.height)
+            }
+        }
+    }
+}
+
+/** A name over its own content, which takes the whole width. */
+@Composable
+private fun Block(name: String, note: String? = null, content: @Composable () -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 8.dp)) {
+        Name(name, note)
+        content()
+    }
+}
+
+/** A line with a switch. A press anywhere on the line changes it. */
+@Composable
+private fun SwitchLine(name: String, on: Boolean, note: String? = null, onChange: () -> Unit) {
+    val src = remember { MutableInteractionSource() }
+    val pressed by src.collectIsPressedAsState()
+    val press = Modifier
+        .clip(ROUND)
+        .background(if (pressed) LocalQ.current.act else Color.Transparent)
+        .toggleable(on, interactionSource = src, indication = null, role = Role.Switch) { onChange() }
+    Line(name, press, note) { Knob(on) }
+}
+
+/** A line with a value side by side with the others. */
+@Composable
+private fun <T> SegmentLine(name: String, value: T, vararg all: Pair<T, String>, set: (T) -> Unit) {
+    Line(name, bleed = SEG_PAD) { Segmented(all.map { (v, words) -> SegOpt(words, v == value) { set(v) } }) }
+}
+
+/**
+ * A line with a value from a list. A press anywhere on the line opens the list in a menu, which
+ * starts near the value at [index].
+ */
+@Composable
+private fun SelectLine(
+    name: String,
+    value: String,
+    note: String? = null,
+    index: Int = 0,
+    width: Dp = 232.dp,
+    family: FontFamily = QFonts.sans,
+    before: (@Composable () -> Unit)? = null,
+    list: @Composable (close: () -> Unit) -> Unit,
+) {
+    val c = LocalQ.current
+    var open by remember { mutableStateOf(false) }
+    Line(name, Modifier.tap(ROUND, role = Role.DropdownList) { open = true }, note) {
+        Row(Modifier.height(CONTROL).widthIn(max = 220.dp), verticalAlignment = Alignment.CenterVertically) {
+            before?.invoke()
+            Txt(value, BODY, c.mute, Modifier.weight(1f, fill = false).padding(start = if (before == null) 0.dp else 8.dp, end = 4.dp), family = family, maxLines = 1)
+            // The point of the arrow stands in from the edge of its box, so the box goes out by that much.
+            QIcon(QIcons.DOWN, 16.dp, c.mute, Modifier.offset(x = 4.dp))
+        }
+        if (open) {
+            val start = with(LocalDensity.current) { (TOUCH * (index - 3).coerceAtLeast(0)).roundToPx() }
+            Menu({ open = false }, right = true, width = width, start = start) { list { open = false } }
+        }
+    }
+}
+
+// ---- Appearance ------------------------------------------------------------------------------
 
 @Composable
 private fun Appearance(vm: QuireViewModel) {
     val s = vm.settings
-    SetRow("Mode", "Match system follows the light or dark setting of your phone.") {
-        Segmented(opts(s.theme, "light" to "Light", "dark" to "Dark", "system" to "Match system") { v -> vm.updateSettings { it.copy(theme = v) } })
-    }
-    ThemeGrid(vm, dark = false)
-    ThemeGrid(vm, dark = true)
+    SegmentLine("Mode", s.theme, "light" to "Light", "dark" to "Dark", "system" to "Match system") { v -> vm.updateSettings { it.copy(theme = v) } }
+    ThemeLine(vm, dark = false)
+    ThemeLine(vm, dark = true)
     AccentBlock(vm)
-    SetRow("Preview typeface", "Used when reading a note in preview.") {
-        Segmented(opts(s.previewFont, "serif" to "Serif", "sans" to "Sans") { v -> vm.updateSettings { it.copy(previewFont = v) } })
-    }
+    SegmentLine("Preview font", s.previewFont, "serif" to "Serif", "sans" to "Sans") { v -> vm.updateSettings { it.copy(previewFont = v) } }
 }
 
-/** The themes for light or dark mode as cards, each with a small picture of its colours. Two cards go in a row. */
+/** The theme for light or for dark mode. */
 @Composable
-private fun ThemeGrid(vm: QuireViewModel, dark: Boolean) {
-    val c = LocalQ.current
-    val picked = vm.themeId(dark)
+private fun ThemeLine(vm: QuireViewModel, dark: Boolean) {
     val accent = vm.settings.accent
-    SetBlock(if (dark) "Dark theme" else "Light theme", if (dark) "Used in dark mode." else "Used in light mode.") {
-        Column(Modifier.padding(top = 14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Themes.list.filter { it.dark == dark }.chunked(2).forEach { pair ->
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    pair.forEach { t ->
-                        val tp = remember(t.id, dark, accent) { QColors.of(Themes.themed(t.id, dark, accent)) }
-                        val on = picked == t.id
-                        Column(
-                            Modifier
-                                .weight(1f)
-                                .then(if (on) Modifier.border(2.dp, c.acc, RoundedCornerShape(9.dp)) else Modifier)
-                                .tap(RoundedCornerShape(9.dp)) { vm.pickTheme(t.id, dark) }
-                                .padding(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            ThemePicture(tp)
-                            Txt(
-                                t.name, 12.5.sp, if (on) c.ink else c.ink2, Modifier.padding(horizontal = 2.dp),
-                                weight = if (on) FontWeight.W500 else FontWeight.W400, maxLines = 1,
-                            )
-                        }
-                    }
-                    if (pair.size == 1) Spacer(Modifier.weight(1f))
-                }
+    val all = remember(dark, accent) { Themes.list.filter { it.dark == dark }.map { it to QColors.of(Themes.themed(it.id, dark, accent)) } }
+    val at = all.indexOfFirst { it.first.id == vm.themeId(dark) }.coerceAtLeast(0)
+    SelectLine(if (dark) "Dark theme" else "Light theme", all[at].first.name, index = at, before = { Swatch(all[at].second) }) { close ->
+        all.forEachIndexed { i, (t, q) ->
+            MenuItem(t.name, on = i == at, before = { Swatch(q) }) {
+                close()
+                vm.pickTheme(t.id, dark)
             }
         }
     }
 }
 
-/** A sidebar strip, an ink bar, a muted bar, an accent bar and a mark bar, in the colours of a theme. */
+/** A theme in small: its page with a dot of its accent. */
 @Composable
-private fun ThemePicture(tp: QColors) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .height(54.dp)
-            .clip(RoundedCornerShape(6.dp))
-            .background(tp.bg)
-            .border(1.dp, tp.line, RoundedCornerShape(6.dp))
-    ) {
-        Box(Modifier.width(20.dp).fillMaxHeight().background(tp.side))
-        Column(Modifier.weight(1f).padding(start = 10.dp, end = 10.dp, top = 11.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Box(Modifier.width(44.dp).height(5.dp).background(tp.ink, RoundedCornerShape(2.5.dp)))
-            Box(Modifier.width(62.dp).height(4.dp).background(tp.mute, RoundedCornerShape(2.dp)))
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                Box(Modifier.width(20.dp).height(4.dp).background(tp.acc, RoundedCornerShape(2.dp)))
-                Box(Modifier.width(28.dp).height(4.dp).background(tp.mark, RoundedCornerShape(2.dp)))
-            }
-        }
+private fun Swatch(q: QColors) {
+    val shape = RoundedCornerShape(5.dp)
+    Box(Modifier.size(20.dp).background(q.bg, shape).border(1.dp, LocalQ.current.ring, shape), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(8.dp).background(q.acc, CircleShape))
     }
 }
 
-/** The accent: the accent of the theme, a set of swatches, or any #rrggbb value. */
+/** The accent: the one of the theme, a set of colours, or any #rrggbb value. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AccentBlock(vm: QuireViewModel) {
@@ -263,368 +286,233 @@ private fun AccentBlock(vm: QuireViewModel) {
     val current = vm.settings.accent.trim().lowercase()
     val own = remember(vm.themeId(c.dark), c.dark) { QColors.of(Themes.themePal(vm.themeId(c.dark), c.dark)).acc }
     var typed by remember { mutableStateOf(vm.settings.accent) }
-    fun pick(hex: String) {
-        typed = hex
-        vm.setAccent(hex)
-    }
-    SetBlock("Accent colour", "Links, tags, buttons and the selection use it.") {
-        FlowRow(
-            Modifier.padding(top = 14.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-            itemVerticalAlignment = Alignment.CenterVertically,
-        ) {
-            Themes.accents.forEach { (hex, _) ->
-                val on = current == hex
-                if (hex.isEmpty()) {
-                    Row(
-                        Modifier
-                            .height(30.dp)
-                            .border(1.dp, if (on) c.acc else c.line, RoundedCornerShape(15.dp))
-                            .tap(RoundedCornerShape(15.dp)) { pick("") }
-                            .padding(start = 8.dp, end = 11.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(7.dp),
-                    ) {
-                        Box(Modifier.size(14.dp).background(own, CircleShape))
-                        Txt("Theme", 12.5.sp, if (on) c.ink else c.ink2, weight = if (on) FontWeight.W500 else FontWeight.W400, maxLines = 1)
+    Txt("Accent colour", BODY, c.ink, Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 12.dp))
+    FlowRow(Modifier.fillMaxWidth().selectableGroup(), itemVerticalAlignment = Alignment.CenterVertically) {
+        Themes.accents.forEach { (hex, name) ->
+            val on = current == hex
+            val fill = remember(hex, own) { if (hex.isEmpty()) own else Color(Themes.parseAccent(hex)!!.argb()) }
+            // The dots line up with the names, and each one takes a press on its whole box.
+            Box(
+                Modifier
+                    .size(TOUCH)
+                    .pick(on, CircleShape) {
+                        typed = hex
+                        vm.setAccent(hex)
                     }
-                } else {
-                    val fill = remember(hex) { Color(Themes.parseAccent(hex)!!.argb()) }
-                    Box(
-                        Modifier
-                            .size(28.dp)
-                            .drawBehind {
-                                // A picked swatch gets a ring with a gap, as on the desktop.
-                                if (on) {
-                                    drawCircle(c.ink2, radius = size.minDimension / 2 + 4.dp.toPx())
-                                    drawCircle(c.bg, radius = size.minDimension / 2 + 2.dp.toPx())
-                                }
-                                drawCircle(fill)
-                            }
-                            .tap(CircleShape, pressed = Color.Transparent) { pick(hex) }
-                    )
-                }
-            }
+                    .semantics { contentDescription = name }
+                    .drawBehind {
+                        val r = 12.dp.toPx()
+                        if (on) {
+                            drawCircle(c.ink, r + 5.dp.toPx())
+                            drawCircle(c.bg, r + 3.dp.toPx())
+                        }
+                        drawCircle(fill, r)
+                    }
+            )
         }
         val bad = typed.isNotBlank() && Themes.parseAccent(typed) == null
-        Row(Modifier.padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Txt("Custom", 12.5.sp, c.ink2)
-            TextInput(typed, "#7a4fba", if (bad) c.err else c.line, Modifier.width(120.dp)) { v ->
-                typed = v
-                val t = v.trim().lowercase()
-                if (t.isEmpty()) {
-                    vm.setAccent("")
-                } else if (Themes.parseAccent(t) != null) {
-                    vm.setAccent(if (t.startsWith("#")) t else "#$t")
-                }
+        Field(typed, "Accent colour", "#7a4fba", Modifier.padding(start = 12.dp).width(116.dp), bad = bad, keyboard = plainText) { v ->
+            typed = v
+            val t = v.trim().lowercase()
+            if (t.isEmpty()) {
+                vm.setAccent("")
+            } else if (Themes.parseAccent(t) != null) {
+                vm.setAccent(if (t.startsWith("#")) t else "#$t")
             }
         }
     }
 }
 
+/** The keyboard for an address or a key, without corrections. */
+private val plainText = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri)
+
+// ---- Editor ----------------------------------------------------------------------------------
+
+private val editorFonts = listOf("plex" to "IBM Plex Mono", "courier" to "Courier Prime", "spline" to "Spline Sans Mono")
+
 @Composable
-private fun EditorSection(vm: QuireViewModel) {
+private fun EditorGroup(vm: QuireViewModel) {
     val c = LocalQ.current
     val s = vm.settings
-    SetBlock("Editor font", "Monospaced, so Markdown syntax lines up as you type.") {
-        Column(Modifier.padding(top = 14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            listOf("plex" to "IBM Plex Mono", "courier" to "Courier Prime", "spline" to "Spline Sans Mono").forEach { (id, label) ->
-                val on = s.font == id
-                val fam = QFonts.editor(id)
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .border(if (on) 2.dp else 1.dp, if (on) c.acc else c.line, RoundedCornerShape(9.dp))
-                        .background(c.bg, RoundedCornerShape(9.dp))
-                        .tap(RoundedCornerShape(9.dp), pressed = Color.Transparent) { vm.updateSettings { it.copy(font = id) } }
-                        .padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Txt(label, 11.5.sp, if (on) c.acc else c.mute)
-                    Txt("## Field notes", 15.sp, c.ink, family = fam, lineHeight = 22.sp)
-                    Txt("Rain until 14:00.", 13.sp, c.ink2, family = fam, lineHeight = 20.sp)
-                }
+    val font = editorFonts.find { it.first == s.font } ?: editorFonts[0]
+    SelectLine("Font", font.second, family = QFonts.editor(font.first)) { close ->
+        editorFonts.forEach { (id, name) ->
+            MenuItem(name, on = id == font.first, family = QFonts.editor(id)) {
+                close()
+                vm.updateSettings { it.copy(font = id) }
             }
         }
     }
-    SetRow("Font size") {
-        Row(
-            Modifier.background(c.side, RoundedCornerShape(8.dp)).padding(2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            Box(Modifier.height(28.dp).widthIn(min = 32.dp).tap(RoundedCornerShape(6.dp), pressed = c.bg) {
-                vm.updateSettings { it.copy(size = maxOf(12, it.size - 1)) }
-            }, contentAlignment = Alignment.Center) { Txt("−", 15.sp, c.ink2) }
-            Box(Modifier.widthIn(min = 48.dp), contentAlignment = Alignment.Center) { Mono("${s.size} px", 12.sp, c.ink) }
-            Box(Modifier.height(28.dp).widthIn(min = 32.dp).tap(RoundedCornerShape(6.dp), pressed = c.bg) {
-                vm.updateSettings { it.copy(size = minOf(24, it.size + 1)) }
-            }, contentAlignment = Alignment.Center) { Txt("+", 15.sp, c.ink2) }
+    Line("Font size", bleed = 17.dp) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconBtn(QIcons.MINUS, "Smaller") { vm.updateSettings { it.copy(size = maxOf(12, it.size - 1)) } }
+            Txt(s.size.toString(), BODY, c.ink, Modifier.width(24.dp), centred = true)
+            IconBtn(QIcons.PLUS, "Larger") { vm.updateSettings { it.copy(size = minOf(24, it.size + 1)) } }
         }
     }
-    SetRow("Line width", "Readable keeps lines to about 72 characters.") {
-        Segmented(opts(s.width, "readable" to "Readable", "full" to "Full width") { v -> vm.updateSettings { it.copy(width = v) } })
-    }
-    val toggles: List<Triple<String, String, Pair<(Settings) -> Boolean, (Settings, Boolean) -> Settings>>> = listOf(
-        Triple("Autocorrect", "The keyboard corrects words while you type.", Pair({ x: Settings -> x.spellcheck }, { x: Settings, v: Boolean -> x.copy(spellcheck = v) })),
-        Triple("Continue lists", "Pressing Enter in a list starts the next item.", Pair({ x: Settings -> x.continueLists }, { x: Settings, v: Boolean -> x.copy(continueLists = v) })),
-        Triple("Dim other paragraphs in focus mode", "Only the paragraph you are writing stays at full strength.", Pair({ x: Settings -> x.dimFocus }, { x: Settings, v: Boolean -> x.copy(dimFocus = v) })),
-        Triple("Typewriter scrolling in focus mode", "Keeps the line you are typing near the middle of the window.", Pair({ x: Settings -> x.typewriter }, { x: Settings, v: Boolean -> x.copy(typewriter = v) })),
-    )
-    toggles.forEach { (label, desc, acc) ->
-        val on = acc.first(s)
-        SetRow(label, desc) { Toggle(on) { vm.updateSettings { acc.second(it, !on) } } }
-    }
+    SegmentLine("Line width", s.width, "readable" to "Readable", "full" to "Full width") { v -> vm.updateSettings { it.copy(width = v) } }
+    SwitchLine("Autocorrect", s.spellcheck) { vm.updateSettings { it.copy(spellcheck = !it.spellcheck) } }
+    SwitchLine("Enter continues a list", s.continueLists) { vm.updateSettings { it.copy(continueLists = !it.continueLists) } }
+    SwitchLine("Focus mode dims the other paragraphs", s.dimFocus) { vm.updateSettings { it.copy(dimFocus = !it.dimFocus) } }
+    SwitchLine("Focus mode centres the current line", s.typewriter) { vm.updateSettings { it.copy(typewriter = !it.typewriter) } }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+// ---- Files & links ---------------------------------------------------------------------------
+
 @Composable
-private fun FilesSection(vm: QuireViewModel) {
-    val c = LocalQ.current
+private fun FilesGroup(vm: QuireViewModel) {
     val s = vm.settings
-    SetRow("Folder location", null) { OutlineButton("Switch folder…") { vm.goWelcome() } }
-    Mono(vm.vault?.path ?: "", 12.sp, c.mute, Modifier.padding(bottom = 16.dp), lineHeight = 18.sp)
-    SetBlock("New notes go in", "Notes created from links and the switcher land here too.") {
-        FlowRow(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            (listOf("" to "Folder root") + vm.folderList().map { it to "$it/" }).forEach { (v, label) ->
-                val on = (s.newFolder) == v
-                Box(
-                    Modifier
-                        .height(32.dp)
-                        .border(1.dp, if (on) c.acc else c.line, RoundedCornerShape(7.dp))
-                        .tap(RoundedCornerShape(7.dp)) { vm.updateSettings { it.copy(newFolder = v) } }
-                        .padding(horizontal = 12.dp),
-                    contentAlignment = Alignment.Center,
-                ) { Mono(label, 12.sp, if (on) c.acc else c.ink2, maxLines = 1) }
-            }
+    Line("Folder", note = vm.vault?.let { vm.shortPath(it) }) { QuietButton("Switch folder…") { vm.goWelcome() } }
+    val folders = vm.folderList()
+    // The folder can be gone. New notes go in the root then.
+    val folder = s.newFolder.takeIf { it in folders } ?: ""
+    SelectLine("New notes go in", folder.ifEmpty { "Folder root" }, index = folders.indexOf(folder) + 1) { close ->
+        FolderPick(vm, folder) { v ->
+            close()
+            vm.updateSettings { it.copy(newFolder = v) }
         }
     }
-    SetRow("Update links when renaming", "Rewrites [[links]] in other notes so they still point to the renamed file.") {
-        Toggle(s.updateLinks) { vm.updateSettings { it.copy(updateLinks = !it.updateLinks) } }
-    }
-    SetRow("Sample notes", "Put Field Notes back the way it started.") { OutlineButton("Restore") { vm.resetSample() } }
-    // A debug build cannot install a release, so it has no update row.
+    SwitchLine("Update links when you rename a note", s.updateLinks) { vm.updateSettings { it.copy(updateLinks = !it.updateLinks) } }
+    // A debug build cannot install a release, so it has no update line.
     if (vm.updatesAllowed) {
-        SetRow("Check for updates", "Quire looks for a newer release on GitHub.") {
-            Toggle(s.checkUpdates) { vm.setCheckUpdates(!s.checkUpdates) }
-        }
+        SwitchLine("Check for updates", s.checkUpdates, "This is version ${vm.appVersion}. Quire asks GitHub when it starts and every 6 hours.") { vm.setCheckUpdates(!s.checkUpdates) }
         Row(
-            Modifier.fillMaxWidth().padding(bottom = 16.dp),
+            Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 2.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Txt("Version ${vm.appVersion}", 12.5.sp, c.mute, Modifier.weight(1f), maxLines = 1)
-            if (vm.update != null) UpdatePill(vm)
-            OutlineButton(if (vm.checking) "Checking…" else "Check now") { vm.checkNow() }
+            QuietButton(if (vm.checking) "Checking…" else "Check now") { vm.checkNow() }
+            if (vm.update != null) UpdateButton(vm)
+            vm.updateNote?.let { Txt(it, SMALL, LocalQ.current.mute, Modifier.weight(1f), lineHeight = 18.sp) }
         }
-        vm.updateNote?.let { Txt(it, 12.5.sp, c.ink2, Modifier.padding(bottom = 16.dp)) }
     }
+    Line("Sample notes", note = "Restore puts Field Notes back as it was at the start.") { QuietButton("Restore") { vm.resetSample() } }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+// ---- Sync & backup ---------------------------------------------------------------------------
+
 @Composable
-private fun SyncSection(vm: QuireViewModel) {
+private fun SyncGroup(vm: QuireViewModel) {
     val c = LocalQ.current
     val sy = vm.settings.sync
     val pid = sy.provider
+    val none = pid == "none"
+    val at = Sync.providers.indexOfFirst { it.id == pid }.coerceAtLeast(0)
+    SelectLine(
+        "Storage", Sync.providers[at].name, index = at, width = 260.dp,
+        note = if (none) "Your notes always stay on this phone. Sync keeps a copy in storage that you control." else null,
+    ) { close ->
+        Sync.providers.forEach { p ->
+            MenuItem(p.name, on = p.id == pid) {
+                close()
+                vm.selectProvider(p.id)
+            }
+        }
+    }
+    if (none) return
+
     val cfg = vm.syncCfg()
     val st = vm.syncStatus
-    SetBlock("Storage backend", "Notes always live on this phone first. A backend keeps a copy in object storage you control.") {
-        val rows = Sync.providers.chunked(2)
-        Column(Modifier.padding(top = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            rows.forEach { pair ->
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    pair.forEach { p ->
-                        val on = p.id == pid
-                        Column(
-                            Modifier
-                                .weight(1f)
-                                .border(if (on) 2.dp else 1.dp, if (on) c.acc else c.line, RoundedCornerShape(9.dp))
-                                .background(c.bg, RoundedCornerShape(9.dp))
-                                .tap(RoundedCornerShape(9.dp), pressed = Color.Transparent) { vm.selectProvider(p.id) }
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalArrangement = Arrangement.spacedBy(3.dp),
-                        ) {
-                            Txt(p.name, 13.sp, c.ink, weight = FontWeight.W500, maxLines = 1)
-                            Mono(p.kind, 10.5.sp, if (on) c.acc else c.mute, maxLines = 1)
-                        }
-                    }
-                    if (pair.size == 1) Spacer(Modifier.weight(1f))
-                }
-            }
-        }
+    Sync.spec(pid, cfg, vm.vault?.name ?: "").forEach { f ->
+        // The remote folder belongs to the open notes folder, so its field does too.
+        key(if (f.key == "prefix") "sync:prefix:${vm.vault?.id}" else "sync:$pid:${f.key}") { SyncLine(vm, f, cfg, f.key in st.missing) }
     }
-    if (pid == "none") return
-    val spec = Sync.spec(pid, cfg, vm.vault?.name ?: "")
-    SetBlock(Sync.provider(pid)?.full ?: "", top = 16.dp) {
-        Column(Modifier.padding(top = 14.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            spec.forEach { f ->
-                // The remote folder belongs to the open notes folder, so its field does too.
-                key(if (f.key == "prefix") "sync:prefix:${vm.vault?.id}" else "sync:$pid:${f.key}") {
-                    SyncFieldView(vm, f, cfg, f.key in st.missing)
-                }
-            }
-        }
-    }
-    SetRow("When to sync", "On save uploads a note a moment after you stop typing.") {
-        Segmented(opts(sy.whenSync, "save" to "On save", "interval" to "Every 5 min", "manual" to "Manually") { vm.setWhen(it) })
-    }
-    SetRow("Encrypt before upload", "Notes are encrypted on this phone, so the provider only stores ciphertext.") {
-        Toggle(sy.encrypt) { vm.toggleEncrypt() }
-    }
+    SegmentLine("When to sync", sy.whenSync, "save" to "On save", "interval" to "Every 5 min", "manual" to "Manually") { vm.setWhen(it) }
+    SwitchLine("Encrypt before upload", sy.encrypt, "The storage then holds only text that nobody can read without your passphrase.") { vm.toggleEncrypt() }
     if (sy.encrypt) {
-        Column(Modifier.padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Txt("Passphrase", 12.5.sp, c.ink2, weight = FontWeight.W500)
-            SecretInput(vm, "pass", sy.pass, "At least 12 characters", c.line, Modifier.widthIn(max = 320.dp)) { vm.setPass(it) }
-            Txt("If you lose this passphrase, the remote copy can't be recovered.", 12.sp, c.mute, lineHeight = 17.sp)
+        Block("Passphrase", "If you lose it, nobody can read the copy.") {
+            SecretField(vm, "pass", "Passphrase", sy.pass, "At least 12 characters", false) { vm.setPass(it) }
         }
     }
-    Hairline(Modifier.fillMaxWidth())
-    FlowRow(
-        Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-        itemVerticalAlignment = Alignment.CenterVertically,
-    ) {
-        PrimaryButton(if (vm.syncTesting) "Working…" else "Test connection", height = 36.dp) { vm.testSync() }
-        if (sy.connected && !vm.syncTesting && !vm.syncBusy) OutlineButton("Sync now", height = 36.dp, hPad = 14.dp, size = 13.sp) { vm.syncNow() }
-        val err = vm.syncError
-        val (msg, color) = when {
-            st.state == "idle" && sy.connected && err != null -> "The last sync failed. $err" to c.err
-            st.state == "idle" && sy.connected ->
-                (sy.lastSync?.let { "Connected. Last synced ${SyncEngine.ago(it, vm.syncClock)}." } ?: "Connected. Not synced yet.") to c.mute
-            st.state == "idle" -> "Not connected yet." to c.mute
-            st.state == "error" -> st.msg to c.err
-            st.state == "ok" -> st.msg to c.ink2
-            else -> st.msg to c.mute
-        }
-        Txt(msg, 12.5.sp, color, Modifier.widthIn(min = 180.dp), lineHeight = 18.sp)
+
+    val err = vm.syncError
+    val (msg, color) = when {
+        st.state == "idle" && sy.connected && err != null -> "The last sync failed. $err" to c.err
+        st.state == "idle" && sy.connected ->
+            (sy.lastSync?.let { "Connected. Last synced ${SyncEngine.ago(it, vm.syncClock)}." } ?: "Connected. Not synced yet.") to c.ink
+        st.state == "idle" -> "Not connected yet." to c.ink
+        st.state == "error" -> st.msg to c.err
+        else -> st.msg to c.ink
     }
-    Mono(
-        "Keys are stored with the Android Keystore, never inside the notes folder.",
-        11.sp, c.mute, Modifier.padding(top = 14.dp), lineHeight = 16.5.sp,
-    )
+    Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 16.dp)) {
+        Txt(msg, BODY, color, lineHeight = 22.sp)
+        // Before the first connection the test is the next step. After it, the sync is.
+        Row(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            val test = if (vm.syncTesting) "Testing…" else "Test connection"
+            if (sy.connected) {
+                PrimaryButton(if (vm.syncBusy) "Syncing…" else "Sync now") { if (!vm.syncBusy) vm.syncNow() }
+                QuietButton(test) { vm.testSync() }
+            } else {
+                PrimaryButton(test) { vm.testSync() }
+            }
+        }
+        Txt("Quire keeps the keys in the Android Keystore, and never in the notes folder.", SMALL, c.mute, Modifier.padding(top = 16.dp), lineHeight = 18.sp)
+    }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+/** One line of the form of a provider. */
 @Composable
-private fun SyncFieldView(vm: QuireViewModel, f: SyncField, cfg: Map<String, String>, missing: Boolean) {
+private fun SyncLine(vm: QuireViewModel, f: SyncField, cfg: Map<String, String>, bad: Boolean) {
     val c = LocalQ.current
     val v = if (f.type == "read") f.value else (cfg[f.key] ?: f.def)
-    val border = if (missing) c.err else c.line
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Txt(f.label, 12.5.sp, c.ink2, weight = FontWeight.W500, maxLines = 1)
-            if (f.hint.isNotEmpty()) Txt(f.hint, 11.5.sp, c.mute, Modifier.weight(1f), maxLines = 1, align = androidx.compose.ui.text.style.TextAlign.End)
-        }
-        when (f.type) {
-            null -> TextInput(v, f.ph, border) { vm.setCfg(f.key, it) }
-            "secret" -> SecretInput(vm, f.key, v, f.ph, border) { vm.setCfg(f.key, it) }
-            "choice" -> FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                f.opts.forEach { (ov, label) ->
-                    val on = v == ov
-                    Box(
-                        Modifier
-                            .height(32.dp)
-                            .border(1.dp, if (on) c.acc else c.line, RoundedCornerShape(7.dp))
-                            .tap(RoundedCornerShape(7.dp)) { vm.setCfg(f.key, ov) }
-                            .padding(horizontal = 10.dp),
-                        contentAlignment = Alignment.Center,
-                    ) { Mono(label, 11.5.sp, if (on) c.acc else c.ink2, maxLines = 1) }
+    val note = f.hint.ifEmpty { null }
+    when (f.type) {
+        null -> Block(f.label, note) { Field(v, f.label, f.ph, Modifier.fillMaxWidth(), bad = bad, keyboard = plainText) { vm.setCfg(f.key, it) } }
+        "secret" -> Block(f.label, note) { SecretField(vm, f.key, f.label, v, f.ph, bad) { vm.setCfg(f.key, it) } }
+        "choice" -> if (f.key == "region") {
+            val at = f.opts.indexOfFirst { it.first == v }.coerceAtLeast(0)
+            SelectLine(f.label, f.opts[at].second, index = at) { close ->
+                f.opts.forEach { (id, words) ->
+                    MenuItem(words, on = id == v) {
+                        close()
+                        vm.setCfg(f.key, id)
+                    }
                 }
             }
-            "area" -> Box(
-                Modifier
-                    .fillMaxWidth()
-                    .height(96.dp)
-                    .border(1.dp, border, RoundedCornerShape(7.dp))
-                    .background(c.bg, RoundedCornerShape(7.dp))
-                    .padding(horizontal = 10.dp, vertical = 8.dp)
-            ) {
-                BasicTextField(
-                    value = v,
-                    onValueChange = { vm.setCfg(f.key, it) },
-                    textStyle = TextStyle(fontFamily = QFonts.plex, fontSize = 11.5.sp, lineHeight = 17.sp, color = c.ink),
-                    cursorBrush = SolidColor(c.acc),
-                    keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Ascii),
-                    modifier = Modifier.fillMaxSize(),
-                    decorationBox = { inner ->
-                        if (v.isEmpty()) Mono(f.ph, 11.5.sp, c.mute, lineHeight = 17.sp)
-                        inner()
-                    },
-                )
-            }
-            "read" -> Box(Modifier.fillMaxWidth().background(c.code, RoundedCornerShape(7.dp)).padding(horizontal = 10.dp, vertical = 7.dp)) {
-                Mono(v, 12.sp, c.ink2, lineHeight = 17.sp)
-            }
+        } else {
+            SegmentLine(f.label, v, *f.opts.toTypedArray()) { vm.setCfg(f.key, it) }
         }
-    }
-}
-
-@Composable
-private fun TextInput(value: String, ph: String, border: Color, modifier: Modifier = Modifier, onChange: (String) -> Unit) {
-    val c = LocalQ.current
-    Box(
-        modifier
-            .fillMaxWidth()
-            .height(36.dp)
-            .border(1.dp, border, RoundedCornerShape(7.dp))
-            .background(c.bg, RoundedCornerShape(7.dp))
-            .padding(horizontal = 10.dp),
-        contentAlignment = Alignment.CenterStart,
-    ) {
-        BasicTextField(
-            value = value,
-            onValueChange = onChange,
-            singleLine = true,
-            textStyle = TextStyle(fontFamily = QFonts.plex, fontSize = 12.5.sp, color = c.ink),
-            cursorBrush = SolidColor(c.acc),
-            keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri),
-            modifier = Modifier.fillMaxWidth(),
-            decorationBox = { inner ->
-                if (value.isEmpty()) Mono(ph, 12.5.sp, c.mute, maxLines = 1)
-                inner()
-            },
-        )
-    }
-}
-
-@Composable
-private fun SecretInput(vm: QuireViewModel, key: String, value: String, ph: String, border: Color, modifier: Modifier = Modifier, onChange: (String) -> Unit) {
-    val c = LocalQ.current
-    val shown = key in vm.reveal
-    Row(
-        modifier
-            .fillMaxWidth()
-            .height(36.dp)
-            .border(1.dp, border, RoundedCornerShape(7.dp))
-            .background(c.bg, RoundedCornerShape(7.dp)),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(Modifier.weight(1f).padding(horizontal = 10.dp)) {
+        "area" -> Block(f.label, note) {
+            val src = remember { MutableInteractionSource() }
+            val focused by src.collectIsFocusedAsState()
+            val edge = if (bad) c.err else if (focused) c.acc else Color.Transparent
             BasicTextField(
-                value = value,
-                onValueChange = onChange,
-                singleLine = true,
-                textStyle = TextStyle(fontFamily = QFonts.plex, fontSize = 12.5.sp, color = c.ink),
+                value = v,
+                onValueChange = { vm.setCfg(f.key, it) },
+                textStyle = TextStyle(fontFamily = QFonts.plex, fontSize = SMALL, lineHeight = 19.sp, color = c.ink),
                 cursorBrush = SolidColor(c.acc),
-                visualTransformation = if (shown) VisualTransformation.None else PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = if (shown) KeyboardType.Ascii else KeyboardType.Password),
-                modifier = Modifier.fillMaxWidth(),
+                keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Ascii),
+                interactionSource = src,
+                modifier = Modifier.fillMaxWidth().height(112.dp).semantics { contentDescription = f.label },
                 decorationBox = { inner ->
-                    if (value.isEmpty()) Mono(ph, 12.5.sp, c.mute, maxLines = 1)
-                    inner()
+                    Box(Modifier.background(c.act, ROUND).border(1.5.dp, edge, ROUND).padding(12.dp)) {
+                        if (v.isEmpty()) Txt(f.ph, SMALL, c.hint, family = QFonts.plex, lineHeight = 19.sp)
+                        inner()
+                    }
                 },
             )
         }
-        VLine(Modifier.fillMaxHeight())
-        Box(
-            Modifier
-                .fillMaxHeight()
-                .tap { vm.reveal = if (shown) vm.reveal - key else vm.reveal + key }
-                .padding(horizontal = 12.dp),
-            contentAlignment = Alignment.Center,
-        ) { Mono(if (shown) "hide" else "show", 11.sp, c.mute) }
+        "read" -> Block(f.label) { SelectionContainer { Txt(v, BODY, c.mute, lineHeight = 21.sp) } }
     }
+}
+
+/** A field for a secret. The button at its end shows the text, or hides it again. */
+@Composable
+private fun SecretField(vm: QuireViewModel, key: String, label: String, value: String, hint: String, bad: Boolean, onChange: (String) -> Unit) {
+    val shown = key in vm.reveal
+    Field(
+        value, label, hint, Modifier.fillMaxWidth(), bad = bad, secret = !shown,
+        keyboard = KeyboardOptions(autoCorrectEnabled = false, keyboardType = if (shown) KeyboardType.Ascii else KeyboardType.Password),
+        end = {
+            Box(
+                Modifier
+                    .height(CONTROL)
+                    .tap(ROUND) { vm.reveal = if (shown) vm.reveal - key else vm.reveal + key }
+                    .semantics { contentDescription = "${if (shown) "Hide" else "Show"} $label" }
+                    .padding(horizontal = 14.dp),
+                contentAlignment = Alignment.Center,
+            ) { Txt(if (shown) "Hide" else "Show", BODY, LocalQ.current.hint, maxLines = 1) }
+        },
+        onChange = onChange,
+    )
 }

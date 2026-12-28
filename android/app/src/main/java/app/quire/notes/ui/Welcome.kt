@@ -6,39 +6,26 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.text.BasicText
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.style.LineHeightStyle
-import androidx.compose.ui.unit.Dp
-import androidx.compose.foundation.border
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -48,21 +35,24 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Popup
-import androidx.compose.ui.window.PopupProperties
-import androidx.compose.ui.layout.layout
 import app.quire.notes.data.VaultRef
 import app.quire.notes.state.QuireViewModel
 
+/** The start: the folders of the last time, and the two ways to another one. */
 @Composable
 fun WelcomeScreen(vm: QuireViewModel) {
     val c = LocalQ.current
@@ -78,72 +68,35 @@ fun WelcomeScreen(vm: QuireViewModel) {
         }
     }
     BackHandler(enabled = vm.creating != null) { vm.creating = null }
-    BoxWithConstraints(
-        Modifier
-            .fillMaxSize()
-            .background(c.bg)
-            .windowInsetsPadding(WindowInsets.safeDrawing)
-    ) {
+    BoxWithConstraints(Modifier.fillMaxSize().background(c.bg).windowInsetsPadding(WindowInsets.safeDrawing)) {
         val minH = maxHeight
         Column(
-            Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .heightIn(min = minH)
-                .padding(start = 24.dp, end = 24.dp, top = 66.dp, bottom = 72.dp),
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).heightIn(min = minH).padding(horizontal = 12.dp, vertical = 32.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
-        Column(Modifier.widthIn(max = 440.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(40.dp)) {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Lockup()
-                Mono("A plain editor for folders of Markdown files.", 12.5.sp, c.mute, lineHeight = 20.sp)
-            }
-            val creating = vm.creating
-            if (creating == null) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Card(QIcons.FOLDER_PLUS, "Create a new folder", "Start an empty notebook on this phone.") { vm.creating = "" }
-                    Card(QIcons.FOLDER_OPEN, "Open a folder…", "Use any folder of .md files you already have.") { pick.launch(null) }
+            // The words of a row stand 12 dp inside its fill, in line with the words over it.
+            Column(Modifier.widthIn(max = 400.dp).fillMaxWidth()) {
+                Lockup(Modifier.padding(horizontal = 12.dp))
+                Txt("A plain editor for folders of Markdown files.", BODY, c.mute, Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 32.dp), lineHeight = 22.sp)
+                vm.vaults.forEach { FolderLine(vm, it) }
+                val creating = vm.creating
+                if (creating == null) {
+                    Row(Modifier.padding(start = 12.dp, end = 12.dp, top = if (vm.vaults.isEmpty()) 0.dp else 24.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        PrimaryButton("Open a folder…") { pick.launch(null) }
+                        QuietButton("New folder…") { vm.creating = "" }
+                    }
+                } else {
+                    NewFolder(vm, creating)
                 }
-            } else {
-                CreateCard(vm, creating)
             }
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                if (vm.vaults.isNotEmpty()) Label("recent", Modifier.padding(bottom = 8.dp))
-                vm.vaults.forEach { RecentRow(vm, it) }
-            }
-        }
         }
     }
 }
 
+/** The name of a new folder, in the place of the two buttons. */
 @Composable
-private fun Card(glyph: String, title: String, desc: String, onClick: () -> Unit) {
-    val c = LocalQ.current
-    val src = remember { MutableInteractionSource() }
-    val pressed by src.collectIsPressedAsState()
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .border(1.dp, if (pressed) c.mark else c.line, RoundedCornerShape(10.dp))
-            .background(if (pressed) c.hover else c.bg, RoundedCornerShape(10.dp))
-            .combinedClickable(interactionSource = src, indication = null, onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        QIcon(glyph, 16f, 20.dp, 1.25f, if (pressed) c.acc else c.mute)
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Txt(title, 14.5.sp, c.ink, weight = FontWeight.W500)
-            Txt(desc, 12.5.sp, c.mute)
-        }
-        Mono("→", 15.sp, c.mute)
-    }
-}
-
-@Composable
-private fun CreateCard(vm: QuireViewModel, name: String) {
-    val c = LocalQ.current
+private fun NewFolder(vm: QuireViewModel, name: String) {
     val fr = remember { FocusRequester() }
     LaunchedEffect(Unit) {
         try {
@@ -152,105 +105,52 @@ private fun CreateCard(vm: QuireViewModel, name: String) {
             // Not attached yet.
         }
     }
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .border(1.dp, c.line, RoundedCornerShape(10.dp))
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Label("folder name")
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .height(40.dp)
-                .border(1.dp, c.line, RoundedCornerShape(8.dp))
-                .background(c.bg, RoundedCornerShape(8.dp))
-                .padding(horizontal = 12.dp),
-            contentAlignment = Alignment.CenterStart,
-        ) {
-            BasicTextField(
-                value = name,
-                onValueChange = { vm.creating = it },
-                singleLine = true,
-                textStyle = TextStyle(fontFamily = QFonts.sans, fontSize = 14.sp, color = c.ink),
-                cursorBrush = SolidColor(c.acc),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done, autoCorrectEnabled = false),
-                keyboardActions = KeyboardActions(onDone = { vm.createVault() }),
-                modifier = Modifier.fillMaxWidth().wrapContentHeight().focusRequester(fr),
-                decorationBox = { inner ->
-                    if (name.isEmpty()) Txt("My notes", 14.sp, c.mute)
-                    inner()
-                },
-            )
-        }
-        Mono(vm.newVaultPath(name), 11.5.sp, c.mute, maxLines = 1)
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
-            OutlineButton("Cancel", height = 34.dp, hPad = 14.dp, size = 13.sp, color = c.ink2) { vm.creating = null }
-            PrimaryButton("Create", height = 34.dp, hPad = 16.dp) { vm.createVault() }
+    Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 24.dp)) {
+        Field(
+            name, "Folder name", "Folder name", Modifier.fillMaxWidth(), focus = fr,
+            keyboard = KeyboardOptions(imeAction = ImeAction.Done, autoCorrectEnabled = false),
+            actions = KeyboardActions(onDone = { vm.createVault() }),
+        ) { vm.creating = it }
+        Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+            QuietButton("Cancel") { vm.creating = null }
+            PrimaryButton("Create") { vm.createVault() }
         }
     }
 }
 
+/** A folder of the last time: its name, its path and its number of notes. A long-press opens its menu. */
 @Composable
-private fun RecentRow(vm: QuireViewModel, v: VaultRef) {
+private fun FolderLine(vm: QuireViewModel, v: VaultRef) {
     val c = LocalQ.current
     var menu by remember { mutableStateOf(false) }
     Box {
         Row(
             Modifier
-                .bleed(10.dp)
-                .tap(RoundedCornerShape(8.dp), onLongClick = { menu = true }) { vm.openVault(v) }
-                .padding(horizontal = 10.dp, vertical = 11.dp),
+                .fillMaxWidth()
+                .heightIn(min = 60.dp)
+                .tap(ROUND, longLabel = "Show the menu", onLongClick = { menu = true }) { vm.openVault(v) }
+                .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Txt(v.name, 14.sp, c.ink, weight = FontWeight.W500, maxLines = 1)
-            Mono(vm.shortPath(v), 11.5.sp, c.mute, Modifier.weight(1f), maxLines = 1)
-            Mono("${v.count} ${if (v.count == 1) "note" else "notes"}", 11.5.sp, c.mute, maxLines = 1)
+            Column(Modifier.weight(1f)) {
+                Txt(v.name, BODY, c.ink, weight = FontWeight.W500, maxLines = 1)
+                Txt(vm.shortPath(v), SMALL, c.mute, Modifier.padding(top = 2.dp), maxLines = 1)
+            }
+            Txt("${num(v.count)} ${if (v.count == 1) "note" else "notes"}", SMALL, c.mute, Modifier.padding(start = 12.dp), maxLines = 1)
         }
         if (menu) {
-            Popup(onDismissRequest = { menu = false }, properties = PopupProperties(focusable = true)) {
-                Column(
-                    Modifier
-                        .padding(start = 10.dp, top = 40.dp)
-                        .widthIn(min = 200.dp, max = 290.dp)
-                        .floating(RoundedCornerShape(9.dp))
-                        .padding(5.dp)
-                ) {
-                    Mono(v.path, 11.sp, c.mute, Modifier.padding(start = 10.dp, end = 10.dp, top = 7.dp, bottom = 8.dp), lineHeight = 16.sp)
-                    if (vm.onlyInList(v)) {
-                        Txt(
-                            "These notes are only in Quire, so the folder stays in this list.",
-                            13.sp,
-                            c.ink2,
-                            Modifier.padding(start = 10.dp, end = 10.dp, bottom = 9.dp),
-                            lineHeight = 19.sp,
-                        )
-                    } else {
-                        Box(
-                            Modifier
-                                .fillMaxWidth()
-                                .height(36.dp)
-                                .tap(RoundedCornerShape(6.dp)) {
-                                    menu = false
-                                    vm.forgetVault(v)
-                                }
-                                .padding(horizontal = 10.dp),
-                            contentAlignment = Alignment.CenterStart,
-                        ) { Txt("Remove from recent", 13.sp, c.ink) }
+            Menu({ menu = false }, width = 260.dp) {
+                if (vm.onlyInList(v)) {
+                    MenuText("These notes are only in Quire, so the folder stays in this list.", c.ink, BODY)
+                } else {
+                    MenuItem("Remove from this list") {
+                        menu = false
+                        vm.forgetVault(v)
                     }
                 }
             }
         }
     }
-}
-
-/** A negative side margin, like "margin: 0 -10px" in the prototype. */
-private fun Modifier.bleed(h: androidx.compose.ui.unit.Dp) = layout { m, c ->
-    val extra = (h * 2).roundToPx()
-    val p = m.measure(c.copy(minWidth = c.maxWidth + extra, maxWidth = c.maxWidth + extra))
-    layout(c.maxWidth, p.height) { p.place(-h.roundToPx(), 0) }
 }
 
 /**
@@ -269,29 +169,16 @@ fun QuireMark(size: Dp, dark: Boolean, modifier: Modifier = Modifier) {
     }
 }
 
-/** The horizontal lockup: the mark at 48 dp, a 14 dp gap, then "quire" at 52 sp. */
+/** The mark and the name of the app. */
 @Composable
-private fun Lockup() {
+private fun Lockup(modifier: Modifier = Modifier) {
     val c = LocalQ.current
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-        // The mark stands in from the edge of its box by 16 of 100. The left edge of its front
-        // sheet lines up with the text under it.
-        QuireMark(48.dp, c.dark, Modifier.layout { m, k ->
-            val p = m.measure(k)
-            val inset = (p.width * 0.16f).toInt()
-            layout(p.width - inset, p.height) { p.place(-inset, 0) }
-        })
+    Row(modifier.semantics(mergeDescendants = true) { contentDescription = "Quire" }, verticalAlignment = Alignment.CenterVertically) {
+        // The mark stands in from the edge of its box by 16 of 100, so its front sheet lines up with the text.
+        QuireMark(40.dp, c.dark, Modifier.offset(x = (-6.4).dp))
         BasicText(
             "quire",
-            style = TextStyle(
-                fontFamily = QFonts.sans,
-                fontWeight = FontWeight.W600,
-                fontSize = 52.sp,
-                lineHeight = 52.sp,
-                letterSpacing = (-0.045).em,
-                color = c.ink,
-                lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None),
-            ),
+            style = TextStyle(fontFamily = QFonts.sans, fontWeight = FontWeight.W600, fontSize = 34.sp, letterSpacing = (-0.04).em, color = c.ink),
         )
     }
 }

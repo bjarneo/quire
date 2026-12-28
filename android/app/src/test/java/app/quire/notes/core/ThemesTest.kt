@@ -27,6 +27,22 @@ class ThemesTest {
         }
     }
 
+    /** The quiet text of a menu reads at rest and under a finger, and still looks quieter than the ink. */
+    @Test
+    fun theQuietTextOfAMenuReads() {
+        for (t in Themes.list) {
+            for (accent in listOf("", "#ffd75e")) {
+                val p = Themes.themed(t.id, t.dark, accent)
+                val h = Themes.hint(p)
+                val pressed = { c: Rgb -> c.blend(p.act.alpha(1f), p.act.a) }
+                for ((what, ground) in listOf("menu" to pressed(p.raised), "page" to pressed(p.bg), "raised" to p.raised)) {
+                    assertTrue("${t.id} on $what ${contrast(h, ground)}", contrast(h, ground) >= 4.5f)
+                }
+                assertTrue("${t.id} is as loud as the ink", contrast(p.ink, p.raised) >= 1.25f * contrast(h, p.raised))
+            }
+        }
+    }
+
     /**
      * Every tone of every theme is the tone of the desktop app. The desktop test
      * `the_android_app_has_the_same_tones` writes the file. The last bit of a channel can differ.

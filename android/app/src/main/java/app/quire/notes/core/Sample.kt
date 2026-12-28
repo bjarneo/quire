@@ -1,13 +1,13 @@
 package app.quire.notes.core
 
-/** The "Field Notes" sample vault from sampleVault() in the prototype. */
+/** The "Field Notes" sample folder. */
 object Sample {
     const val NAME = "Field Notes"
     val folders = listOf("Docs", "Drafts", "Journal", "Projects")
     val tabs = listOf("Drafts/On slow software.md", "Journal/2026-11-12.md", "Welcome.md")
     val expanded = setOf("Drafts", "Journal")
 
-    // The prototype names keyboard shortcuts here. On a phone the notes name the buttons instead.
+    // The desktop app names keyboard shortcuts here. On a phone the notes name the buttons.
     val files: Map<String, String> = linkedMapOf(
         "Welcome.md" to """# Welcome to Quire
 
@@ -18,13 +18,13 @@ Quire edits a folder of plain Markdown files. Each note is a `.md` file. In a fo
 - Write in Markdown. Tap the eye button to switch between source and preview.
 - Link notes with double brackets, like [[Reading list]] or [[On slow software]]. Long-press a link to follow it.
 - Tag anything with a hash, like #idea or #todo.
-- Tap the search button to jump to any note. The drawer lists every command.
+- Open the list of notes at the top left. Search there finds any note.
 
 ## Try it
 
 - [x] Open this note
 - [ ] Rename it by tapping its name above
-- [ ] Turn on focus mode from All commands in the drawer
+- [ ] Turn on focus mode in the menu at the top right
 - [ ] Switch to the dark theme in settings
 
 > A link to a note that doesn't exist yet, like [[Someday]], creates it when you follow it.

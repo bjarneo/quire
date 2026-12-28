@@ -208,6 +208,16 @@ object Themes {
     /** The contrast that WCAG AA asks for small text. */
     private const val TEXT = 4.5f
 
+    /**
+     * The tone of small text on a fill or on a floating surface, such as the hint in a field: the
+     * muted tone, moved toward the ink until it reads there. Follows with_hint() of the desktop.
+     */
+    fun hint(p: Pal): Rgb {
+        val grounds = listOf(p.bg, p.raised).map { it.blend(p.act.alpha(1f), p.act.a) }
+        val steps = (0..20).map { p.mute.blend(p.ink, it / 20f) }
+        return steps.firstOrNull { c -> grounds.all { Rgb.contrast(c, it) >= TEXT } } ?: p.ink
+    }
+
     /** A palette with another accent: links, tags, buttons, the selection and the soft fills. */
     fun withAccent(base: Pal, c: Rgb): Pal = base.copy(
         acc = readable(c, base.bg, base.dark, TEXT),

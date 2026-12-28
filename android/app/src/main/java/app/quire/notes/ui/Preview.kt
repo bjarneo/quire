@@ -94,7 +94,7 @@ fun RichText(rich: Rich, style: TextStyle, modifier: Modifier = Modifier) {
     )
 }
 
-/** Renders a note like renderPreview() and pStyles() in the prototype. */
+/** The note as a page to read. */
 @Composable
 fun PreviewPane(vm: QuireViewModel, screenH: Dp) {
     val c = LocalQ.current
@@ -144,7 +144,7 @@ fun PreviewPane(vm: QuireViewModel, screenH: Dp) {
         if (y != null) scroll.animateScrollTo(max(0, (y - with(density) { 32.dp.toPx() }).toInt()))
         vm.scrollReq = null
     }
-    // Track the heading at the top for the outline, like onScroll() in the prototype.
+    // Track the heading at the top for the outline.
     LaunchedEffect(blocks) {
         snapshotFlow { scroll.value }.collect { v ->
             val top = v + with(density) { 100.dp.toPx() }
@@ -158,7 +158,7 @@ fun PreviewPane(vm: QuireViewModel, screenH: Dp) {
     var actionsAt by remember { mutableStateOf<IntOffset?>(null) }
     val haptics = LocalHapticFeedback.current
     BoxWithConstraints(
-        Modifier.fillMaxSize().longPressAt { p ->
+        Modifier.fillMaxSize().then(if (vm.focus) Modifier else Modifier.fadeEnds(scroll, c.bg)).longPressAt { p ->
             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
             actionsAt = IntOffset(p.x.toInt(), p.y.toInt())
         }
@@ -172,14 +172,15 @@ fun PreviewPane(vm: QuireViewModel, screenH: Dp) {
                     .fillMaxWidth()
                     .padding(
                         start = side, end = side,
-                        top = if (vm.focus) screenH * 0.16f else 34.dp,
+                        top = if (vm.focus) screenH * 0.16f else TOP_PAD,
                         bottom = screenH * (if (vm.focus) 0.48f else 0.38f),
                     )
             ) {
                 var prevBottom = 0.dp
                 blocks.forEachIndexed { i, b ->
                     val (mt, mb) = margins(b)
-                    val gap = if (i == 0) em(mt) else max(prevBottom.value, em(mt).value).dp
+                    // The first block starts at the top of the column, as the first line of the source does.
+                    val gap = if (i == 0) 0.dp else max(prevBottom.value, em(mt).value).dp
                     Spacer(Modifier.height(gap))
                     Box(Modifier.fillMaxWidth().onGloballyPositioned { positions[b.line] = it.positionInParent().y }) {
                         BlockView(b, root, serif, mono, c, names, act, vm, ::em)
@@ -191,7 +192,7 @@ fun PreviewPane(vm: QuireViewModel, screenH: Dp) {
         }
         val a = vm.active
         val at = actionsAt
-        if (a != null && at != null) NoteMenu(vm, a, onTab = false, at = at) { actionsAt = null }
+        if (a != null && at != null) NoteMenu(vm, a, MenuFrom.Text, at = at) { actionsAt = null }
     }
 }
 
@@ -272,16 +273,16 @@ private fun BlockView(
             // texts of bullets, tasks and numbers line up.
             val m = rememberTextMeasurer()
             val d = LocalDensity.current
-            val columns = remember(b, root.fontSize, mono, d) {
+            val columns = remember(b, root, d) {
                 val widths = HashMap<Int, Dp>()
                 for (item in b.items) {
-                    val w = if (item.numbered) with(d) { m.measure(item.mk, numberStyle(root, mono)).size.width.toDp() } else 0.dp
+                    val w = if (item.numbered) with(d) { m.measure(item.mk, numberStyle(root)).size.width.toDp() } else 0.dp
                     widths[item.level] = maxOf(widths[item.level] ?: em(1f), w)
                 }
                 widths
             }
             Column(verticalArrangement = Arrangement.spacedBy(em(0.25f))) {
-                b.items.forEach { item -> ListRow(item, columns.getValue(item.level), root, mono, c, vm, em) { s -> remember(s, c, names) { rich(s) } } }
+                b.items.forEach { item -> ListRow(item, columns.getValue(item.level), root, c, vm, em) { s -> remember(s, c, names) { rich(s) } } }
             }
         }
         is BTable -> TableView(b, root, c, em, remember(b, c, names) { (listOf(b.head) + b.rows).map { r -> r.map { rich(it) } } })
@@ -385,9 +386,13 @@ private fun TableView(b: BTable, root: TextStyle, c: QColors, em: (Float) -> Dp,
     }
 }
 
+/** The tick of a task that is done. */
+private val TICK = Glyph(QIcons.CHECK.d, 2.6f)
+
 private val LItem.numbered get() = !task && mk.any { it.isDigit() }
 
-private fun numberStyle(root: TextStyle, mono: androidx.compose.ui.text.font.FontFamily) = TextStyle(fontFamily = mono, fontSize = root.fontSize * 0.78f)
+/** The figures of a numbered list have one width, so the numbers line up. */
+private fun numberStyle(root: TextStyle) = root.copy(fontFeatureSettings = "tnum")
 
 /** One list item: its marker in a [column] that the whole level shares, and its text. */
 @Composable
@@ -395,7 +400,6 @@ private fun ListRow(
     item: LItem,
     column: Dp,
     root: TextStyle,
-    mono: androidx.compose.ui.text.font.FontFamily,
     c: QColors,
     vm: QuireViewModel,
     em: (Float) -> Dp,
@@ -423,15 +427,15 @@ private fun ListRow(
                             ),
                         contentAlignment = Alignment.Center,
                     ) {
-                        if (item.done) QIcon(QIcons.CHECK, 10f, 9.dp, 1.8f, c.onAcc)
+                        if (item.done) QIcon(TICK, box * 0.72f, c.onAcc)
                     }
                 }
             }
             item.numbered -> Box(Modifier.alignByBaseline().padding(end = em(0.65f))) {
-                BasicText(item.mk, Modifier.width(column), style = numberStyle(root, mono).copy(color = c.mute, textAlign = TextAlign.End), softWrap = false)
+                BasicText(item.mk, Modifier.width(column), style = numberStyle(root).copy(color = c.mute, textAlign = TextAlign.End), softWrap = false)
             }
             else -> Box(Modifier.alignByBaseline().padding(end = em(0.65f))) {
-                BasicText("•", Modifier.width(column), style = root.copy(color = c.acc, textAlign = TextAlign.Center))
+                BasicText("•", Modifier.width(column), style = root.copy(color = c.mute, textAlign = TextAlign.Center))
             }
         }
         val st = if (item.done) root.copy(color = c.mute, textDecoration = androidx.compose.ui.text.style.TextDecoration.LineThrough) else root

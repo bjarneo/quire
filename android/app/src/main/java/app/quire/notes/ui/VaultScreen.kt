@@ -3,6 +3,7 @@ package app.quire.notes.ui
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.os.SystemClock
 import android.speech.RecognizerIntent
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
@@ -10,18 +11,17 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.draganddrop.dragAndDropTarget
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -32,18 +32,19 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -57,8 +58,10 @@ import androidx.compose.material3.rememberDrawerState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -69,42 +72,32 @@ import androidx.compose.ui.draganddrop.DragAndDropEvent
 import androidx.compose.ui.draganddrop.DragAndDropTarget
 import androidx.compose.ui.draganddrop.mimeTypes
 import androidx.compose.ui.draganddrop.toAndroidDragEvent
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.style.TextDecoration
-import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.quire.notes.core.Fmt
 import app.quire.notes.core.Md
 import app.quire.notes.core.Paths
 import app.quire.notes.state.Mode
 import app.quire.notes.state.QuireViewModel
 import java.text.NumberFormat
-import kotlin.math.max
-import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.drop
 
 @Composable
@@ -118,8 +111,8 @@ fun VaultScreen(vm: QuireViewModel) {
     // The drawer drops its panels while it is closed, so the places of its long lists live here.
     val tree = rememberLazyListState()
     val hits = rememberLazyListState()
-    // New search results start at the top. The search field is in that list too. scrollToItem measures
-    // the list at once, which restarts the keyboard and loses letters, so this waits for the next layout.
+    // New search results start at the top. scrollToItem measures the list at once, which restarts
+    // the keyboard and loses letters, so this waits for the next layout.
     LaunchedEffect(hits) { snapshotFlow { vm.query }.drop(1).collect { if (hits.canScrollBackward) hits.requestScrollToItem(0) } }
     // A note menu action from the drawer, such as Rename, runs when the drawer is closed.
     LaunchedEffect(drawer) {
@@ -161,6 +154,8 @@ fun VaultScreen(vm: QuireViewModel) {
         if (vm.settingsOpen || vm.outlineOpen) focusManager.clearFocus(force = true)
     }
 
+    // The focus of the text. After a new name, the caret goes on to the text.
+    val text = remember { FocusRequester() }
     BoxWithConstraints(Modifier.fillMaxSize().background(c.bg)) {
         val screenH = maxHeight
         ModalNavigationDrawer(
@@ -169,14 +164,9 @@ fun VaultScreen(vm: QuireViewModel) {
             scrimColor = c.scrim,
             drawerContent = {
                 ModalDrawerSheet(
-                    // The border is inside the drawer, so a closed drawer leaves no line on the screen.
-                    modifier = Modifier.width(300.dp).drawWithContent {
-                        drawContent()
-                        val x = size.width - 1.dp.toPx() / 2
-                        drawLine(c.line, Offset(x, 0f), Offset(x, size.height), 1.dp.toPx())
-                    },
-                    drawerShape = RectangleShape,
-                    drawerContainerColor = c.side,
+                    modifier = Modifier.width(300.dp),
+                    drawerShape = RoundedCornerShape(topEnd = 16.dp, bottomEnd = 16.dp),
+                    drawerContainerColor = c.raised,
                     drawerContentColor = c.ink,
                     drawerTonalElevation = 0.dp,
                 ) {
@@ -192,17 +182,25 @@ fun VaultScreen(vm: QuireViewModel) {
                     .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                     .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime).only(WindowInsetsSides.Bottom))
             ) {
-                if (!vm.focus) {
-                    TopBar(vm)
-                    TabStrip(vm)
+                val density = LocalDensity.current
+                val ime = WindowInsets.ime
+                val clock = WindowInsets.statusBars
+                val keyboard by remember(density) { derivedStateOf { ime.getBottom(density) > 0 } }
+                // In landscape, the keyboard leaves a few lines of room. The text gets all of it.
+                val noRoom by remember(density, screenH) {
+                    derivedStateOf { keyboard && with(density) { screenH.roundToPx() - ime.getBottom(this) - clock.getTop(this) < 200.dp.roundToPx() } }
                 }
-                Box(Modifier.weight(1f).fillMaxWidth().background(c.bg).imageDrop(vm)) {
-                    EditorArea(vm, screenH)
-                }
-                if (vm.active != null && !vm.focus) StatusBar(vm)
-                // The Markdown toolbar sits on the keyboard while the editor has the focus.
-                val keyboard = WindowInsets.ime.getBottom(LocalDensity.current) > 0
-                if (vm.active != null && vm.mode == Mode.Source && vm.editorFocused && keyboard) MarkdownBar(vm)
+                val low = noRoom && !vm.renaming
+                if (!vm.focus && !low) TitleLine(vm, text)
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .then(if (low) Modifier.statusBarsPadding() else Modifier)
+                        .imageDrop(vm)
+                ) { NoteArea(vm, screenH, low, text) }
+                // The format buttons sit on the keyboard while the editor has the focus.
+                if (vm.active != null && vm.mode == Mode.Source && vm.editorFocused && keyboard && !low) FormatLine(vm)
             }
         }
         if (vm.outlineOpen && vm.active != null) OutlineSheet(vm)
@@ -210,126 +208,117 @@ fun VaultScreen(vm: QuireViewModel) {
     }
 }
 
+// ---- The title line --------------------------------------------------------------------------
+
+/** The height of the line at the top of the note, the drawer, the palette and the settings. */
+val BAR = 56.dp
+
+/** The top line: the drawer, the names of the open notes, and three buttons. */
 @Composable
-private fun EditorArea(vm: QuireViewModel, screenH: Dp) {
+private fun TitleLine(vm: QuireViewModel, text: FocusRequester) {
     val c = LocalQ.current
-    val active = vm.active
-    when {
-        // A locked note shows the lock panel in place of the editor and the preview.
-        active != null && vm.noteLocked(active) -> key(active) { LockPanel(vm) }
-        active != null && vm.mode == Mode.Source -> key(vm.docKey) { SourceEditor(vm, screenH) }
-        active != null -> key(vm.docKey) { PreviewPane(vm, screenH) }
-        vm.files.isEmpty() -> EmptyVault(vm)
-        else -> NoTabHints(vm)
-    }
-    if (vm.focus && active != null) {
-        val wc = remember(vm.editor.text) { Md.words(vm.editor.text) }
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
-            BottomVeil(42.dp, 56.dp)
-            Box(
-                Modifier
-                    .padding(bottom = 10.dp)
-                    .tap(RoundedCornerShape(6.dp)) { vm.leaveFocus() }
-                    .padding(horizontal = 12.dp, vertical = 8.dp)
-            ) {
-                Mono("${num(wc)} ${if (wc == 1) "word" else "words"} · tap to leave focus", 11.5.sp, c.mute)
-            }
-        }
-    }
-}
-
-/** The page colour at the bottom of the note. It rises over the text, so a hint in front of the text reads. */
-@Composable
-private fun BottomVeil(solid: Dp, fade: Dp) {
-    val bg = LocalQ.current.bg
-    Column(Modifier.fillMaxWidth()) {
-        // Slow at the top, then faster. A straight ramp shows its start as an edge.
-        val ramp = Brush.verticalGradient(0f to bg.copy(alpha = 0f), 0.5f to bg.copy(alpha = 0.36f), 1f to bg)
-        Box(Modifier.fillMaxWidth().height(fade).background(ramp))
-        Box(Modifier.fillMaxWidth().height(solid).background(bg))
-    }
-}
-
-private fun num(n: Int): String = NumberFormat.getIntegerInstance().format(n)
-
-@Composable
-private fun TopBar(vm: QuireViewModel) {
-    val c = LocalQ.current
+    val focusManager = LocalFocusManager.current
     val active = vm.active
     Row(
-        Modifier
-            .fillMaxWidth()
-            .background(c.side)
-            .statusBarsPadding()
-            .height(48.dp)
-            .padding(start = 6.dp, end = 8.dp),
+        Modifier.fillMaxWidth().statusBarsPadding().height(BAR).padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        val focusManager = LocalFocusManager.current
-        IconBtn(QIcons.SIDEBAR_LEFT) {
+        IconBtn(QIcons.SIDEBAR, "Show sidebar") {
             focusManager.clearFocus(force = true)
             vm.drawerOpen = true
         }
-        Box(Modifier.weight(1f).padding(start = 4.dp)) {
-            if (active != null) Crumb(vm, active) else Mono(vm.vault?.name ?: "", 12.sp, c.mute, maxLines = 1)
+        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+            when {
+                active != null && vm.renaming -> RenameField(vm, text)
+                active != null -> OpenNotes(vm, active)
+                else -> Txt(vm.vault?.name ?: "", BODY, c.mute, Modifier.padding(horizontal = 8.dp), maxLines = 1)
+            }
         }
-        if (vm.showUpdate()) UpdatePill(vm, Modifier.padding(end = 4.dp))
-        IconBtn(QIcons.SEARCH, stroke = 1.5f, iconSize = 15.dp) { vm.openPalette("files") }
+        if (vm.showUpdate()) UpdateButton(vm)
+        IconBtn(QIcons.PLUS, "New note") { vm.newNote() }
         if (active != null) {
-            // One button flips between source and preview. Its icon shows where it goes.
-            IconBtn(if (vm.mode == Mode.Source) QIcons.EYE else QIcons.CODE) {
-                vm.setModeTo(if (vm.mode == Mode.Source) Mode.Preview else Mode.Source)
+            // One button flips between the source and the preview. Its icon shows where it goes.
+            val source = vm.mode == Mode.Source
+            if (!vm.noteLocked(active)) {
+                IconBtn(if (source) QIcons.EYE else QIcons.PENCIL, if (source) "Show preview" else "Show source") { vm.toggleMode() }
             }
-            IconBtn(QIcons.SIDEBAR_RIGHT) { vm.outlineOpen = true }
+            MoreButton(vm, active)
         }
     }
 }
 
+/** The button of the note menu. A dot on it says that the last sync failed. */
 @Composable
-private fun Crumb(vm: QuireViewModel, active: String) {
+private fun MoreButton(vm: QuireViewModel, active: String) {
+    var menu by remember { mutableStateOf(false) }
+    val failed = vm.syncLabel()?.third == true
+    Box {
+        IconBtn(QIcons.MORE, if (failed) "More, the last sync failed" else "More", dot = if (failed) LocalQ.current.err else null) { menu = true }
+        if (menu) NoteMenu(vm, active, MenuFrom.Bar) { menu = false }
+    }
+}
+
+/** The names of the open notes, in a row that scrolls. The name of the note on screen is in view. */
+@Composable
+private fun OpenNotes(vm: QuireViewModel, active: String) {
+    val state = rememberLazyListState()
+    val tabs = vm.tabs.filter { it in vm.files }
+    val margin = with(LocalDensity.current) { 16.dp.roundToPx() }
+    var placed by remember { mutableStateOf(false) }
+    BoxWithConstraints {
+        val most = maxWidth
+        // A button that comes or goes in the title line also changes the room for the names.
+        LaunchedEffect(active, tabs.size, most) {
+            val i = tabs.indexOf(active)
+            if (i < 0) return@LaunchedEffect
+            val info = state.layoutInfo
+            val item = info.visibleItemsInfo.find { it.index == i }
+            // An edge that hides more names fades, so a name there is not in view yet.
+            val from = if (i == 0) 0 else margin
+            val to = info.viewportEndOffset - if (i == tabs.lastIndex) 0 else margin
+            val fits = item != null && item.offset >= from && item.offset + item.size <= to
+            // At the start, the name is in its place at once. Later, the row moves to it.
+            val off = if (i == 0) 0 else -margin
+            if (!fits && placed) state.animateScrollToItem(i, off) else if (!fits) state.scrollToItem(i, off)
+            placed = true
+        }
+        LazyRow(state = state, modifier = Modifier.fillMaxWidth().fadeSides(state), verticalAlignment = Alignment.CenterVertically) {
+            items(tabs, key = { it }) { p -> OpenNote(vm, p, p == active, most) }
+        }
+    }
+}
+
+/**
+ * The name of an open note. A tap opens the note. On the name of the note on screen, a tap changes
+ * the name. A long-press opens the menu of the note.
+ */
+@Composable
+private fun OpenNote(vm: QuireViewModel, path: String, on: Boolean, most: Dp) {
     val c = LocalQ.current
-    val folder = Md.dir(active)
-    if (vm.renaming) {
-        Row(verticalAlignment = Alignment.CenterVertically) { RenameField(vm, Modifier) }
-        return
-    }
-    // The note name wins the space. The folder shows only when enough room is left for it.
-    Layout(
-        content = {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Mono(folder, 12.sp, c.mute, Modifier.weight(1f, fill = false), maxLines = 1)
-                Mono("/", 12.sp, c.mark)
-            }
-            Row(
-                Modifier
-                    .tap(RoundedCornerShape(5.dp)) { vm.startRename() }
-                    .padding(horizontal = 5.dp, vertical = 4.dp)
-            ) {
-                Mono(Md.base(active), 12.sp, c.ink2, Modifier.weight(1f, fill = false), maxLines = 1)
-                Mono(".md", 12.sp, c.mark)
-            }
-        },
-    ) { m, cs ->
-        val w = cs.maxWidth
-        val name = m[1].measure(Constraints(maxWidth = w))
-        val gap = 6.dp.roundToPx()
-        val room = w - name.width - gap
-        val dir = if (folder.isNotEmpty() && room >= 40.dp.roundToPx()) m[0].measure(Constraints(maxWidth = room)) else null
-        val h = maxOf(name.height, dir?.height ?: 0)
-        layout(w, h) {
-            var x = 0
-            if (dir != null) {
-                dir.place(0, (h - dir.height) / 2)
-                x = dir.width + gap
-            }
-            name.place(x, (h - name.height) / 2)
+    var menu by remember(path) { mutableStateOf(false) }
+    val src = remember { MutableInteractionSource() }
+    val pressed by src.collectIsPressedAsState()
+    Box(
+        Modifier
+            .height(TOUCH)
+            .widthIn(max = most)
+            .combinedClickable(
+                interactionSource = src, indication = null, role = Role.Tab,
+                onClickLabel = if (on) "Rename" else "Open", onLongClickLabel = "Show the menu", onLongClick = { menu = true },
+            ) { if (on) vm.startRename() else vm.openFile(path) }
+            .semantics { selected = on },
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Box(Modifier.height(40.dp).background(if (pressed) c.act else Color.Transparent, ROUND).padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
+            Txt(Md.base(path), BODY, if (on) c.ink else c.mute, weight = if (on) FontWeight.W500 else FontWeight.W400, maxLines = 1)
         }
+        if (menu) NoteMenu(vm, path, MenuFrom.Name) { menu = false }
     }
 }
 
+/** The field for a new name, in the place of the names. Enter gives the name and goes on to the [text]. */
 @Composable
-private fun RenameField(vm: QuireViewModel, modifier: Modifier) {
+private fun RenameField(vm: QuireViewModel, text: FocusRequester) {
     val c = LocalQ.current
     val fr = remember { FocusRequester() }
     var hadFocus by remember { mutableStateOf(false) }
@@ -340,219 +329,147 @@ private fun RenameField(vm: QuireViewModel, modifier: Modifier) {
             // Not attached yet.
         }
     }
-    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
-        BasicTextField(
-            value = vm.renameVal,
-            onValueChange = { vm.renameVal = it },
-            singleLine = true,
-            textStyle = TextStyle(fontFamily = QFonts.plex, fontSize = 12.sp, color = c.ink),
-            cursorBrush = SolidColor(c.acc),
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done, autoCorrectEnabled = false),
-            keyboardActions = KeyboardActions(onDone = { vm.commitRename() }),
-            modifier = Modifier
-                .weight(1f, fill = false)
-                .widthIn(min = 64.dp)
-                .background(c.soft, RoundedCornerShape(5.dp))
-                .padding(horizontal = 5.dp, vertical = 4.dp)
-                .focusRequester(fr)
-                .onFocusChanged {
-                    if (it.isFocused) hadFocus = true else if (hadFocus) vm.commitRename()
-                },
-        )
-        Mono(".md", 12.sp, c.mark, Modifier.padding(start = 5.dp))
+    BasicTextField(
+        value = vm.renameVal,
+        onValueChange = { vm.renameVal = it },
+        singleLine = true,
+        textStyle = TextStyle(fontFamily = QFonts.sans, fontSize = BODY, fontWeight = FontWeight.W500, color = c.ink),
+        cursorBrush = SolidColor(c.acc),
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done, autoCorrectEnabled = false),
+        keyboardActions = KeyboardActions(onDone = {
+            // The focus goes straight to the text, so the keyboard stays and no letter gets lost.
+            try {
+                if (vm.mode == Mode.Source) text.requestFocus()
+            } catch (e: IllegalStateException) {
+                // The note is locked, so it has no text field.
+            }
+            vm.commitRename()
+        }),
+        modifier = Modifier
+            .fillMaxWidth()
+            .semantics { contentDescription = "Name of the note" }
+            .focusRequester(fr)
+            .onFocusChanged { if (it.isFocused) hadFocus = true else if (hadFocus) vm.commitRename() },
+        decorationBox = { inner ->
+            Box(Modifier.height(40.dp).background(c.act, ROUND).padding(horizontal = 8.dp), contentAlignment = Alignment.CenterStart) { inner() }
+        },
+    )
+}
+
+/**
+ * The Update button. It shows only when a newer release is out. A press downloads the release and
+ * opens the installer. During the download it shows "Updating…" and takes no press.
+ */
+@Composable
+internal fun UpdateButton(vm: QuireViewModel, modifier: Modifier = Modifier) {
+    val c = LocalQ.current
+    val v = vm.update?.version ?: return
+    val help = "Quire $v is out. Select to update."
+    Box(
+        modifier
+            .height(40.dp)
+            .tap(ROUND, enabled = !vm.updating) { vm.startUpdate() }
+            .semantics { contentDescription = help }
+            .padding(horizontal = 8.dp),
+        contentAlignment = Alignment.Center,
+    ) { Txt(if (vm.updating) "Updating…" else "Update", BODY, c.acc, weight = FontWeight.W500, maxLines = 1) }
+}
+
+// ---- The note --------------------------------------------------------------------------------
+
+@Composable
+private fun NoteArea(vm: QuireViewModel, screenH: Dp, low: Boolean, text: FocusRequester) {
+    val active = vm.active
+    when {
+        // A locked note shows the password field in place of its text.
+        active != null && vm.noteLocked(active) -> key(active) { LockPanel(vm) }
+        active != null && vm.mode == Mode.Source -> key(vm.docKey) { SourceEditor(vm, screenH, text) }
+        active != null -> key(vm.docKey) { PreviewPane(vm, screenH) }
+        vm.files.isEmpty() -> EmptyFolder(vm)
+        else -> NoNote(vm)
+    }
+    if (active == null) return
+    if (vm.focus) {
+        if (!low) FocusWords(vm)
+    } else if (vm.editorFocused && !vm.noteLocked(active)) {
+        vm.caretLink()?.let { (_, name) ->
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomEnd) { LinkButton(vm, name) }
+        }
     }
 }
 
+/** The button for the link under the caret. A second tap on the link does the same. */
 @Composable
-private fun TabStrip(vm: QuireViewModel) {
-    val c = LocalQ.current
-    val state = rememberLazyListState()
-    val tabs = vm.tabs.filter { it in vm.files }
-    val active = vm.active
-    LaunchedEffect(active, tabs.size) {
-        val i = tabs.indexOf(active)
-        if (i >= 0) {
-            val info = state.layoutInfo
-            val item = info.visibleItemsInfo.find { it.index == i }
-            val fits = item != null && item.offset >= 0 && item.offset + item.size <= info.viewportEndOffset
-            if (!fits) state.animateScrollToItem(i)
-        }
-    }
+private fun LinkButton(vm: QuireViewModel, name: String) {
+    val there = Paths.note(vm.names, name) != null
     Box(
         Modifier
-            .fillMaxWidth()
-            .height(39.dp)
-            .background(c.side)
-            .drawBehind {
-                val w = 1.dp.toPx()
-                drawLine(c.line, Offset(0f, size.height - w / 2), Offset(size.width, size.height - w / 2), w)
-            }
-    ) {
-        LazyRow(
-            state = state,
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 6.dp, end = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-            verticalAlignment = Alignment.Bottom,
-        ) {
-            itemsIndexed(tabs, key = { _, p -> p }) { _, p -> Tab(vm, p, p == active) }
-            item {
-                Box(Modifier.padding(start = 2.dp, bottom = 4.dp)) {
-                    IconBtn(QIcons.PLUS, viewport = 12f, iconSize = 12.dp, size = 30.dp) { vm.newNote() }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun Tab(vm: QuireViewModel, path: String, on: Boolean) {
-    val c = LocalQ.current
-    // A long-press opens the note menu under the tab. A tap still opens the tab.
-    var menu by remember(path) { mutableStateOf(false) }
-    Box {
-        Row(
-            Modifier
-                .height(35.dp)
-                .widthIn(min = 72.dp, max = 190.dp)
-                .then(
-                    if (on) Modifier.drawBehind {
-                        val r = 9.dp.toPx()
-                        val sw = 1.dp.toPx()
-                        val w = size.width
-                        val h = size.height
-                        val fill = Path().apply {
-                            moveTo(0f, h)
-                            lineTo(0f, r)
-                            arcTo(Rect(0f, 0f, 2 * r, 2 * r), 180f, 90f, false)
-                            lineTo(w - r, 0f)
-                            arcTo(Rect(w - 2 * r, 0f, w, 2 * r), 270f, 90f, false)
-                            lineTo(w, h)
-                            close()
-                        }
-                        drawPath(fill, c.bg)
-                        val o = sw / 2
-                        val edge = Path().apply {
-                            moveTo(o, h)
-                            lineTo(o, r)
-                            arcTo(Rect(o, o, 2 * r - o, 2 * r - o), 180f, 90f, false)
-                            lineTo(w - r, o)
-                            arcTo(Rect(w - 2 * r + o, o, w - o, 2 * r - o), 270f, 90f, false)
-                            lineTo(w - o, h)
-                        }
-                        drawPath(edge, c.line, style = Stroke(sw))
-                    } else Modifier
-                )
-                .tap(RoundedCornerShape(topStart = 9.dp, topEnd = 9.dp), pressed = Color.Transparent, onLongClick = { menu = true }) { if (!on) vm.openFile(path) }
-                .padding(start = 14.dp, end = 6.dp, bottom = 1.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Txt(Md.base(path), 13.sp, if (on) c.ink else c.mute, Modifier.weight(1f, fill = false), maxLines = 1)
-            Box(
-                Modifier
-                    .size(24.dp)
-                    .alpha(if (on) 1f else 0.55f)
-                    .tap(RoundedCornerShape(5.dp)) { vm.closeTab(path) },
-                contentAlignment = Alignment.Center,
-            ) { QIcon(QIcons.CLOSE, 8f, 8.dp, 1.3f, c.mute) }
-        }
-        if (menu) NoteMenu(vm, path, onTab = true) { menu = false }
-    }
-}
-
-@Composable
-private fun StatusBar(vm: QuireViewModel) {
-    val c = LocalQ.current
-    val doc = vm.editor.text
-    val preview = vm.mode == Mode.Preview
-    val sel = vm.editor.selection
-    val pos = minOf(sel.start, doc.length)
-    var line = 0
-    var ls = 0
-    for (i in 0 until pos) if (doc[i] == '\n') {
-        line++
-        ls = i + 1
-    }
-    val col = pos - ls
-    val selText = if (sel.end > sel.start) doc.substring(sel.start, minOf(sel.end, doc.length)) else ""
-    val wc = remember(doc) { Md.words(doc) }
-    val swc = if (selText.isNotEmpty()) Md.words(selText) else 0
-    // The text of a locked note is sealed, so it has no place and no words to show.
-    val locked = vm.active?.let { vm.noteLocked(it) } == true
-    val link = if (!preview && !locked) vm.caretLink() else null
-    val hint = link?.let { (if (Paths.note(vm.names, it.second) != null) "tap to open “" else "tap to create “") + it.second + "”" }
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .height(28.dp)
-            .drawBehind { drawLine(c.line, Offset(0f, 0.5f), Offset(size.width, 0.5f), 1.dp.toPx()) }
+            .padding(12.dp)
+            .widthIn(max = 280.dp)
+            .height(CONTROL)
+            .floating(ROUND)
+            .tap(ROUND) { vm.openLink(name) }
             .padding(horizontal = 16.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(18.dp),
-    ) {
-        Mono(
-            if (locked) "locked" else if (preview) "preview" else if (selText.isNotEmpty()) "${num(selText.length)} selected" else "Ln ${line + 1}, Col ${col + 1}",
-            11.5.sp, c.mute, maxLines = 1,
-        )
-        when {
-            hint != null -> Txt(hint, 11.5.sp, c.acc, Modifier.weight(1f), family = QFonts.plex, maxLines = 1)
-            else -> Spacer(Modifier.weight(1f))
-        }
-        if (!locked) {
-            Mono(
-                if (selText.isNotEmpty()) "${num(swc)} of ${num(wc)} words" else "${num(wc)} ${if (wc == 1) "word" else "words"}",
-                11.5.sp, c.mute, maxLines = 1,
-            )
-        }
-        val sync = vm.syncLabel()
-        if (sync != null) {
-            // The phone has no room for both, so the sync state takes the place of the reading time.
-            val (label, busy, failed) = sync
-            Row(
-                Modifier.fillMaxHeight().tap(RoundedCornerShape(4.dp)) { vm.openSyncSettings() },
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Box(Modifier.size(6.dp).background(if (failed) c.err else if (busy) c.acc else c.mark, CircleShape))
-                Mono(label, 11.5.sp, if (failed) c.err else c.mute, maxLines = 1)
-            }
-        } else if (hint == null && wc > 0 && !locked) {
-            Mono("${max(1, (wc / 230f).roundToInt())} min read", 11.5.sp, c.mute, maxLines = 1)
-        }
-    }
+        contentAlignment = Alignment.Center,
+    ) { Txt("${if (there) "Open" else "Create"} “$name”", BODY, LocalQ.current.ink, maxLines = 1) }
 }
 
+/** Focus mode: the words of the note at the bottom, and a quiet edge under the clock. */
 @Composable
-private fun NoTabHints(vm: QuireViewModel) {
+private fun FocusWords(vm: QuireViewModel) {
     val c = LocalQ.current
-    Box(Modifier.fillMaxSize().padding(40.dp), contentAlignment = Alignment.Center) {
-        Column(Modifier.width(260.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            listOf<Pair<String, () -> Unit>>(
-                "Open a note" to { vm.openPalette("files") },
-                "New note" to { vm.newNote() },
-                "All commands" to { vm.openPalette("commands") },
-                "Search" to { vm.openSearch() },
-            ).forEach { (label, run) ->
-                Box(Modifier.fillMaxWidth().tap(RoundedCornerShape(6.dp), onClick = run).padding(vertical = 6.dp)) {
-                    Mono(label, 12.5.sp, c.ink2)
+    val words = remember(vm.editor.text) { Md.words(vm.editor.text) }
+    Box(Modifier.fillMaxSize()) {
+        // Slow at the far end, then faster. A straight ramp shows its start as an edge.
+        val ramp = arrayOf(0f to c.bg.copy(alpha = 0f), 0.5f to c.bg.copy(alpha = 0.36f), 1f to c.bg)
+        Column(Modifier.fillMaxWidth()) {
+            Spacer(Modifier.fillMaxWidth().windowInsetsTopHeight(WindowInsets.statusBars).background(c.bg))
+            Spacer(Modifier.fillMaxWidth().height(24.dp).background(Brush.verticalGradient(*ramp, startY = Float.POSITIVE_INFINITY, endY = 0f)))
+        }
+        Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+            Spacer(Modifier.fillMaxWidth().height(48.dp).background(Brush.verticalGradient(*ramp)))
+            Box(Modifier.fillMaxWidth().background(c.bg).padding(bottom = 4.dp), contentAlignment = Alignment.Center) {
+                Box(Modifier.height(TOUCH).tap(ROUND) { vm.leaveFocus() }.padding(horizontal = 16.dp), contentAlignment = Alignment.Center) {
+                    Txt("${count(words)} · tap to leave focus", SMALL, c.mute, maxLines = 1)
                 }
             }
         }
     }
 }
 
+internal fun num(n: Int): String = NumberFormat.getIntegerInstance().format(n)
+
+/** The number of words in words: "1 word", "262 words". */
+internal fun count(n: Int): String = "${num(n)} ${if (n == 1) "word" else "words"}"
+
+/** No note is open: the ways to one. */
 @Composable
-private fun EmptyVault(vm: QuireViewModel) {
-    val c = LocalQ.current
-    Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(40.dp), contentAlignment = Alignment.Center) {
-        Column(Modifier.widthIn(max = 380.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            Txt("Nothing here yet.", 32.sp, c.ink, family = QFonts.serifHead, lineHeight = 37.sp)
-            Txt("Notes you write here are saved as plain .md files in ${vm.vault?.path ?: ""}.", 14.sp, c.ink2, lineHeight = 22.sp)
-            PrimaryButton("Create your first note", Modifier.padding(top = 6.dp), height = 36.dp, size = 13.5.sp) { vm.newNote() }
+private fun NoNote(vm: QuireViewModel) {
+    Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp), contentAlignment = Alignment.Center) {
+        Column(Modifier.width(220.dp)) {
+            MenuItem("Open a note") { vm.openPalette("files") }
+            MenuItem("New note") { vm.newNote() }
+            MenuItem("Search") { vm.openSearch() }
+            MenuItem("All commands") { vm.openPalette("commands") }
         }
     }
 }
+
+/** The folder has no notes yet. */
+@Composable
+private fun EmptyFolder(vm: QuireViewModel) {
+    val c = LocalQ.current
+    val where = vm.vault?.let { vm.shortPath(it) } ?: ""
+    Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 32.dp, vertical = 24.dp), contentAlignment = Alignment.Center) {
+        Column(Modifier.widthIn(max = 360.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Txt("No notes yet", TITLE, c.ink, weight = FontWeight.W600)
+            Txt("Quire saves each note as a plain .md file in $where.", BODY, c.mute, Modifier.padding(top = 8.dp), lineHeight = 22.sp, centred = true)
+            PrimaryButton("Write a note", Modifier.padding(top = 24.dp)) { vm.newNote() }
+        }
+    }
+}
+
+// ---- The outline -----------------------------------------------------------------------------
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -575,56 +492,108 @@ private fun OutlineSheet(vm: QuireViewModel) {
     ModalBottomSheet(
         onDismissRequest = { vm.outlineOpen = false },
         sheetState = sheet,
-        shape = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp),
+        shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
         containerColor = c.raised,
         contentColor = c.ink,
         scrimColor = c.scrim,
         tonalElevation = 0.dp,
-        dragHandle = {
-            Box(Modifier.padding(top = 10.dp, bottom = 6.dp).size(36.dp, 4.dp).background(c.mark, CircleShape))
-        },
+        dragHandle = { Box(Modifier.padding(vertical = 10.dp).size(32.dp, 4.dp).background(c.mark, CircleShape)) },
     ) {
         Column(
             Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(start = 10.dp, end = 10.dp, top = 10.dp, bottom = 24.dp)
+                .padding(start = 8.dp, end = 8.dp, bottom = 16.dp)
                 .navigationBarsPadding()
         ) {
-            Label("outline", Modifier.padding(start = 10.dp, end = 10.dp, bottom = 8.dp))
-            heads.forEachIndexed { i, h ->
-                val on = i == cur
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .tap(RoundedCornerShape(6.dp)) { vm.jump(h.line) }
-                        .padding(start = (8 + (h.level - minLv) * 14).dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Box(Modifier.size(5.dp).background(if (on) c.acc else Color.Transparent, CircleShape))
-                    Txt(h.text, 14.sp, if (on) c.ink else c.ink2, weight = if (on) FontWeight.W500 else FontWeight.W400, maxLines = 1)
-                }
+            heads.forEachIndexed { i, h -> OutlineLine(h.text, i == cur, (h.level - minLv) * 16) { vm.jump(h.line) } }
+            if (heads.isEmpty()) Quiet("No headings")
+            if (backlinks.isNotEmpty()) {
+                Txt("Linked from", BODY, c.ink, Modifier.padding(start = 12.dp, end = 12.dp, top = 24.dp, bottom = 4.dp).semantics { heading() }, weight = FontWeight.W600)
+                backlinks.forEach { b -> OutlineLine(Md.base(b.path), false, 0) { vm.openFile(b.path) } }
             }
-            if (heads.isEmpty()) Txt("No headings in this note.", 13.sp, c.mute, Modifier.padding(horizontal = 10.dp, vertical = 2.dp))
-            Label("linked from", Modifier.padding(start = 10.dp, end = 10.dp, top = 26.dp, bottom = 8.dp))
-            backlinks.forEach { b ->
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .tap(RoundedCornerShape(6.dp)) { vm.openFile(b.path) }
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Txt(Md.base(b.path), 14.sp, c.ink2, Modifier.weight(1f, fill = false), maxLines = 1)
-                    Mono(Md.dir(b.path), 10.5.sp, c.mute, Modifier.weight(1f), maxLines = 1)
-                }
-            }
-            if (backlinks.isEmpty()) Txt("No notes link here yet.", 13.sp, c.mute, Modifier.padding(horizontal = 10.dp, vertical = 2.dp))
         }
     }
 }
+
+@Composable
+private fun OutlineLine(text: String, on: Boolean, inset: Int, onClick: () -> Unit) {
+    val c = LocalQ.current
+    Box(
+        Modifier.fillMaxWidth().height(TOUCH).tap(ROUND, onClick = onClick).semantics { selected = on }.padding(start = (12 + inset).dp, end = 12.dp),
+        contentAlignment = Alignment.CenterStart,
+    ) { Txt(text, BODY, if (on) c.ink else c.hint, weight = if (on) FontWeight.W500 else FontWeight.W400, maxLines = 1) }
+}
+
+// ---- The format buttons ----------------------------------------------------------------------
+
+/** One of the formats: a button while the line has room for it, else a line of the menu. */
+private class Format(val label: String, val icon: Glyph?, val run: (QuireViewModel) -> Unit)
+
+private val formats = listOf(
+    Format("Bold", QIcons.BOLD) { it.format(Fmt.BOLD) },
+    Format("Italic", QIcons.ITALIC) { it.format(Fmt.ITALIC) },
+    Format("Heading", QIcons.HEADING) { it.format(Fmt.HEADING) },
+    Format("Bulleted list", QIcons.BULLETS) { it.format(Fmt.BULLET) },
+    Format("Task", QIcons.TASK) { it.format(Fmt.TASK) },
+    Format("Link", QIcons.LINK) { it.format(Fmt.LINK) },
+    Format("Insert an image", QIcons.IMAGE) { it.requestImagePick() },
+    Format("Dictate", QIcons.MIC) { it.requestDictation() },
+    Format("Strikethrough", null) { it.format(Fmt.STRIKE) },
+    Format("Numbered list", null) { it.format(Fmt.NUMBER) },
+    Format("Quote", null) { it.format(Fmt.QUOTE) },
+    Format("Code", null) { it.format(Fmt.CODE) },
+    Format("Note link", null) { it.format(Fmt.WIKI) },
+)
+
+/** The formats on the keyboard. The buttons share the width, and the menu at the end has the others. */
+@Composable
+private fun FormatLine(vm: QuireViewModel) {
+    // Dictate shows only when an app on the phone takes voice input.
+    val context = LocalContext.current
+    val all = remember {
+        val voice = voiceIntent().resolveActivity(context.packageManager) != null
+        formats.filter { voice || it.icon != QIcons.MIC }
+    }
+    BoxWithConstraints(Modifier.widthIn(max = 560.dp).fillMaxWidth().padding(horizontal = 4.dp)) {
+        // A button is as wide as a finger needs, so a narrow phone has fewer of them.
+        val room = (maxWidth / TOUCH).toInt() - 1
+        val (row, menu) = all.withIndex().partition { (i, f) -> i < room && f.icon != null }
+        Row(Modifier.fillMaxWidth().height(TOUCH)) {
+            row.forEach { (_, f) -> IconBtn(f.icon!!, f.label, Modifier.weight(1f)) { f.run(vm) } }
+            MoreFormats(vm, menu.map { it.value }, Modifier.weight(1f))
+        }
+    }
+}
+
+@Composable
+private fun MoreFormats(vm: QuireViewModel, list: List<Format>, modifier: Modifier) {
+    var open by remember { mutableStateOf(false) }
+    // A press on the button also closes the open menu, because it is a press outside of the menu.
+    var closed by remember { mutableLongStateOf(0L) }
+    val close = {
+        open = false
+        closed = SystemClock.uptimeMillis()
+    }
+    Box(modifier) {
+        IconBtn(QIcons.MORE, "More formats", Modifier.fillMaxWidth()) { if (SystemClock.uptimeMillis() - closed > 500) open = true }
+        if (open) {
+            // The menu leaves the focus in the note, so the keyboard stays.
+            Menu(close, right = true, width = 200.dp, takesFocus = false) {
+                list.forEach { f ->
+                    MenuItem(f.label) {
+                        close()
+                        f.run(vm)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** The voice input of Android: free speech in the language of the phone. */
+private fun voiceIntent() = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+    .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
 
 /**
  * Takes images that another app drops on the note, in split screen or in desktop mode. They go
@@ -652,106 +621,3 @@ private fun Modifier.imageDrop(vm: QuireViewModel): Modifier {
         target = target,
     )
 }
-
-/** One row of Markdown actions. It scrolls sideways when it does not fit. */
-@Composable
-private fun MarkdownBar(vm: QuireViewModel) {
-    val c = LocalQ.current
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .height(42.dp)
-            .background(c.side)
-            .drawBehind { drawLine(c.line, Offset(0f, 0.5f), Offset(size.width, 0.5f), 1.dp.toPx()) }
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        val unlocked = vm.active?.let { it in vm.unlocked } == true
-        // Dictate shows only when an app on the phone takes voice input.
-        val context = LocalContext.current
-        val canDictate = remember { voiceIntent().resolveActivity(context.packageManager) != null }
-        vm.toolbar.filter { it != "dictate" || canDictate }.forEach { a ->
-            val label = toolLabel(a)
-            // The Lock button shows as active while the note is unlocked. A tap locks it again.
-            // The Pin button shows as active while the note is pinned.
-            val on = (a == "lock" && unlocked) || (a == "pin" && vm.active?.let { vm.isPinned(it) } == true)
-            Box(
-                Modifier
-                    .size(42.dp, 38.dp)
-                    .background(if (on) c.act else Color.Transparent, RoundedCornerShape(6.dp))
-                    .tap(RoundedCornerShape(6.dp)) { vm.format(a) }
-                    .semantics { contentDescription = label },
-                contentAlignment = Alignment.Center,
-            ) { ToolGlyph(a, c, on) }
-        }
-    }
-}
-
-/** The voice input of Android: free speech in the language of the phone. */
-private fun voiceIntent() = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-    .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-
-private fun toolLabel(a: String) = when (a) {
-    "bold" -> "Bold"
-    "italic" -> "Italic"
-    "strike" -> "Strikethrough"
-    "heading" -> "Heading"
-    "link" -> "Link"
-    "noteLink" -> "Note link"
-    "bullet" -> "Bulleted list"
-    "number" -> "Numbered list"
-    "task" -> "Task"
-    "quote" -> "Quote"
-    "code" -> "Code"
-    "lock" -> "Lock"
-    "pin" -> "Pin"
-    "dictate" -> "Dictate"
-    else -> "Image"
-}
-
-@Composable
-private fun ToolGlyph(a: String, c: QColors, on: Boolean = false) {
-    val ink = c.ink2
-    when (a) {
-        "bold" -> Txt("B", 16.sp, ink, weight = FontWeight.W700)
-        "italic" -> Txt("I", 17.sp, ink, family = QFonts.serifText, italic = true)
-        "strike" -> BasicText("S", style = TextStyle(fontFamily = QFonts.sans, fontSize = 16.sp, color = ink, textDecoration = TextDecoration.LineThrough))
-        "heading" -> Txt("H", 16.sp, ink, weight = FontWeight.W600)
-        "link" -> QIcon(QIcons.LINK, 16f, 16.dp, 1.3f, ink)
-        "noteLink" -> Mono("[[ ]]", 12.sp, ink)
-        "bullet" -> QIcon(QIcons.LIST, 16f, 16.dp, 1.3f, ink)
-        "number" -> Mono("1.", 13.sp, ink)
-        "task" -> QIcon(QIcons.TASK, 16f, 16.dp, 1.3f, ink)
-        "quote" -> QIcon(QIcons.QUOTE, 16f, 16.dp, 1.3f, ink)
-        "code" -> QIcon(QIcons.CODE, 16f, 16.dp, 1.3f, ink)
-        "lock" -> QIcon(QIcons.LOCK, 16f, 16.dp, 1.3f, lockColor(c, on))
-        "pin" -> QIcon(QIcons.PIN, 16f, 16.dp, 1.25f, lockColor(c, on))
-        "dictate" -> QIcon(QIcons.MIC, 16f, 16.dp, 1.3f, ink)
-        else -> QIcon(QIcons.IMAGE, 16f, 16.dp, 1.25f, ink)
-    }
-}
-
-/**
- * The Update button: a small pill in the accent. A press downloads the newer release and opens
- * the installer. During the download it shows "Updating…" and takes no press.
- */
-@Composable
-internal fun UpdatePill(vm: QuireViewModel, modifier: Modifier = Modifier) {
-    val c = LocalQ.current
-    val v = vm.update?.version ?: return
-    val help = "Quire $v is out. Select to update."
-    Box(
-        modifier
-            .height(24.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(c.button)
-            .tap(RoundedCornerShape(12.dp), pressed = c.buttonPressed, enabled = !vm.updating) { vm.startUpdate() }
-            .semantics { contentDescription = help }
-            .padding(horizontal = 10.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Txt(if (vm.updating) "Updating…" else "Update", 12.5.sp, c.onAcc, weight = FontWeight.W500, maxLines = 1)
-    }
-}
-
