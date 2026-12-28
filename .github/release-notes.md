@@ -1,60 +1,42 @@
-Quire 0.5.10 has a new look on the desktop, keeps your words when a save fails, and makes sync safer.
+Quire 0.5.11 brings the new look of the desktop app to Android.
 
 ## Download
 
 | Platform | File | How to start it |
 | --- | --- | --- |
-| Linux, x86-64 | `quire-0.5.10-linux-x86_64.tar.gz` | Unpack it and run `./install.sh`. Then open Quire from the app launcher, or run `quire`. |
-| macOS, Apple silicon | `quire-0.5.10-macos-arm64.zip` | Unzip it and move `Quire.app` to Applications. Open it. The app is not notarized, so macOS blocks the first start. Go to **System Settings > Privacy & Security** and select **Open Anyway**. |
-| Windows, x86-64 | `quire-0.5.10-windows-x86_64.zip` | Unzip it and run `quire.exe`. The app is not signed, so Windows SmartScreen can warn you. Choose **More info**, then **Run anyway**. |
-| Android 8.0 and later | `quire-0.5.10-android.apk` | Open the file on your phone and allow the install. |
+| Linux, x86-64 | `quire-0.5.11-linux-x86_64.tar.gz` | Unpack it and run `./install.sh`. Then open Quire from the app launcher, or run `quire`. |
+| macOS, Apple silicon | `quire-0.5.11-macos-arm64.zip` | Unzip it and move `Quire.app` to Applications. Open it. The app is not notarized, so macOS blocks the first start. Go to **System Settings > Privacy & Security** and select **Open Anyway**. |
+| Windows, x86-64 | `quire-0.5.11-windows-x86_64.zip` | Unzip it and run `quire.exe`. The app is not signed, so Windows SmartScreen can warn you. Choose **More info**, then **Run anyway**. |
+| Android 8.0 and later | `quire-0.5.11-android.apk` | Open the file on your phone and allow the install. |
 
 The Linux build needs Wayland or X11 with Vulkan. The macOS and Windows builds come from CI and are not tested on those systems yet. If they do not start, open an issue.
 
-With 0.5.4 or later, select **Update** at the top right to install this version.
+With 0.5.4 or later, select **Update** at the top right to install this version. The desktop app is the same as in 0.5.10.
 
-## New desktop look
+## New look on Android
 
-The desktop app has a new interface with fewer parts. Each function is still there, and the shortcuts are the same. Your notes, settings and sync do not change.
+The Android app has a new interface with fewer parts. Each function is still there. Your notes, settings and sync do not change.
 
-- **One surface.** The window has one colour, without lines between its parts. The names of the open notes stand over the text.
-- **One line under the note.** It has the format buttons and the number of words. It replaces the floating toolbar and the status bar.
-- **One menu for a note.** To open it, select `⋯` at the top right, or right-click a tab or a note in the tree.
-- **Search in the sidebar.** The search takes the place of the file tree. While the field is empty, the sidebar lists your tags.
-- **Settings.** Each setting is one line, with its name at the left and its control at the right.
-- **Small windows.** In a window narrower than 800 points, the sidebar opens over the note.
+- **One surface.** The note has the whole screen, without lines between its parts. The names of the open notes stand in one line at the top.
+- **One menu for a note.** Select `⋯` at the top right. The menu also shows the number of words, the time to read the note, and the last sync.
+- **A calm drawer.** It has the folder name, the search button and the file tree. The search takes the place of the tree. While the field is empty, the drawer lists your tags.
+- **Format buttons that fit.** Each button is wide enough for a finger, and the buttons do not scroll. `⋯` at the end has the other formats.
+- **Settings on one page.** Each setting is one line, with its name at the left and its control at the right.
 
 | To do this | Do this now |
 | --- | --- |
-| Pin, lock, rename or delete the open note | Select `⋯` at the top right. |
-| Add strikethrough, a numbered list, a quote, code or a note link | Select `⋯` next to the format buttons. |
-| Make a folder, switch to another folder or open the settings | Select the folder name at the top left. |
-| See the tags | Select the search button, or press `Ctrl+Shift+F`. |
+| Rename the open note | Tap its name. |
+| Close a note | Select `⋯` at the top right, or long-press the name of the note. Then select **Close**. |
+| Pin, lock, move, share or delete the open note | Select `⋯` at the top right. |
 | See the headings and the notes that link to the open note | Select `⋯` at the top right, then **Show outline**. |
-| See the line, the column, the reading time and the last sync | Point at the number of words under the note. |
+| Make a folder, switch to another folder, see all commands or open the settings | Open the drawer and select the folder name. |
+| See the tags | Open the drawer and select the search button. |
+| Open the link under the caret | Select **Open** at the bottom right, or tap the link again. |
 
-## Fixed
+## Better on Android
 
-- **A failed save keeps your text.** The disk can be full, or the folder can be away. Quire keeps the text and tries the save again. The desktop app tries every 5 seconds and when you quit.
-- **Two apps, one note.** On the desktop, another app can change a note while it has unsaved text in Quire. Quire then keeps both texts and names both files.
-- **Sync deletes nothing by mistake.** A file that Quire cannot read is not a deleted file. An empty folder, such as a drive or a card that is away, deletes nothing from your storage.
-- **A rename changes the right links.** It changes only the links that open that note. That includes links with a folder and links in a table. A note that moves to another folder keeps its images.
-- **An unlocked note locks again** when you open another folder.
-- **Restore keeps your own notes.** It puts the sample notes back. A sample note that you changed goes to `.trash`.
-- **Format buttons work both ways.** Press a button or its shortcut again to take the marks away. Tags can have all letters, such as `#språk`.
-- **Desktop.** Tab moves the selected lines. Before, it deleted them. A bold mark after a letter such as "æ" or "å" no longer closes the app.
-- **Android.** The drawer stays above the keyboard. Settings and the quick switcher take each touch. A search no longer stops the app at a letter such as "İ". Quire looks for a new version by itself.
-- **MCP server.** Locked notes, hidden folders and linked folders stay away from AI apps. Changes that come at the same time are all kept.
-- **Speed.** Quire does less work for each key press in a long note, and for the preview, the tags and the search.
-
-## Easier to read
-
-- Small text has more contrast in every theme, on the desktop and on Android.
-- Code blocks have round corners.
-- On the desktop, the note and the lists have a thin scroll bar.
-- On Android, the menus, the dialogs, the toolbar and the notices share one style. The layout is the same as before.
-
-## Notes
-
-- `quire mcp` now returns an error while **MCP server** is off in the settings. If an AI app starts `quire mcp`, turn the server on.
-- On Linux, **Update** replaces only the program. To get the new entry for the app launcher too, unpack the archive and run `./install.sh`.
+- **Write at once.** After you give a new note its name, the caret goes on to the text. The keyboard stays open.
+- **Landscape.** The text gets all the room that the keyboard leaves. Before, the bars covered it.
+- **Large text.** The menus and the settings fit on a narrow phone with large text.
+- **Sync errors.** A red dot on `⋯` tells you that the last sync failed. Select **Sync failed** in the menu to see the reason.
+- **Pins.** A note that you pin shows at the top of the drawer at once.
