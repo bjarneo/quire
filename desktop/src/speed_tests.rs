@@ -167,7 +167,8 @@ fn the_panels_read_no_note_in_a_folder_that_did_not_change() {
     let mut b = open("panels", &notes);
     b.update(|s, tx| {
         s.open_file("Notat 0.md", None, tx);
-        s.left_panel = Panel::Tags;
+        s.left_panel = Panel::Search;
+        s.persist.right_open = true;
     });
     b.settle();
     assert!(b.rt.find("bl-38").is_some(), "the outline lists the 39 notes that link here");
@@ -206,7 +207,8 @@ fn the_panels_follow_every_kind_of_change() {
         assert!(b.rt.find(&format!("bl-{}", links.len())).is_none(), "{what}");
     };
     b.update(|s, tx| {
-        s.left_panel = Panel::Tags;
+        s.left_panel = Panel::Search;
+        s.persist.right_open = true;
         s.open_file("Å.md", None, tx);
     });
     check(&mut b, "at the start", &[("hav", 2), ("skjult", 1), ("tur", 1)], &["Hemmelig.md", "Mappe/Tur.md", "Ø.md"]);
@@ -290,7 +292,7 @@ fn the_search_panel_builds_only_the_results_on_screen() {
     }
     b.settle();
     let y = b.click("res-299/hit-1");
-    assert!(y > 200.0 && y < 730.0, "the last result is above the buttons at the bottom: {y}");
+    assert!(y > 200.0 && y < 800.0, "the last result is inside the window: {y}");
     let s = &b.rt.state;
     assert_eq!(s.active.as_deref(), Some("Notat 299.md"));
     let e = &s.edits["Notat 299.md"];
@@ -483,16 +485,17 @@ fn a_scroll_of_the_preview_builds_no_block() {
     let mut b = open("scroll", &[("Lang.md", &doc)]);
     b.update(|s, tx| {
         s.mode = Mode::Preview;
+        s.persist.right_open = true;
         s.open_file("Lang.md", None, tx);
     });
     b.settle();
     // The heading that the outline marks, and the last one above the line in the page.
     let marked = |b: &Bench| {
         let e = b.rt.elements();
-        let dot = e.iter().find(|e| e.key.as_deref() == Some("dot") && e.fill.a > 0.0).unwrap();
+        let here = e.iter().find(|e| e.key.as_deref() == Some("here")).unwrap();
         let line = b.rect("doc-scroll")[1] + 100.0;
         let above = (0..200).rfind(|i| b.rect(&format!("pv-{}", i * 6))[1] <= line).unwrap_or(0);
-        assert!(dot.path.contains(&format!("ol-{above}/")), "{} has the dot, and the heading at the top is {above}", dot.path);
+        assert!(here.path.contains(&format!("ol-{above}/")), "{} is marked, and the heading at the top is {above}", here.path);
         above
     };
     assert_eq!(marked(&b), 0);

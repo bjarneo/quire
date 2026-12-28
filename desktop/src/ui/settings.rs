@@ -1,57 +1,80 @@
-//! The settings sheet.
+//! The settings sheet. It is built as the window is: its name over a list of pages, and the
+//! open page beside the list. Each line of a page has its name at the left and its control at
+//! the right.
 
-use rune::{Color, El, ScrollSpec, Tx, col, el, row, text};
+use std::rc::Rc;
 
-use super::V;
+use rune::{El, ScrollSpec, col, el, row, text};
+
 use super::scroll_bar::scroll_area;
-use super::widgets::{CLOSE_THIN, dialog_motion, icon_button, label, outline_button, seg, settings_seg, shadows, switch};
-use super::{settings_mcp, settings_sync};
+use super::select::{Choice, Pick, select};
+use super::widgets::{CLOSE, CONTROL, MINUS, PLUS, SEG_PAD, dialog_motion, icon_button, label, quiet_button, seg, segmented, shadows, switch};
+use super::{ROW_H, V, settings_mcp, settings_sync};
 use crate::app::{App, SECS, Sec};
 use crate::keys::{k, mod_click};
-use crate::theme::{self, EDITOR_FONTS, mono, sans};
+use crate::theme::{self, EDITOR_FONTS, sans};
+
+/// The size of the sheet in a window with room for it, and the least space around it.
+const W: f32 = 720.0;
+const H: f32 = 576.0;
+const AROUND: f32 = 24.0;
+/// The height of the band with the name of the sheet.
+const HEAD: f32 = 58.0;
+/// The space over and under a line.
+const LINE_PAD: f32 = 4.0;
+/// The space between two groups of lines.
+const GROUP: f32 = 22.0;
+/// The room at the left of a page for a ring or a fill that stands out from the edge of a line.
+/// The scroll area cuts off what goes further.
+const BLEED: f32 = 14.0;
 
 pub fn settings(v: V) -> El {
     let p = v.p;
     let s = v.s;
-    let mut nav = col().key("set-nav").w(nav_width(v)).h_full().gap(2.0).py(18.0).px(10.0).fill(p.side).child(text("settings").font(mono(11.0, 400.0)).color(p.mute).px(10.0).pb(10.0));
-    for (id, lbl) in SECS {
+    let edge = gutter(v);
+    let head = row()
+        .key("set-head")
+        .h(HEAD)
+        .w_full()
+        .pl(edge)
+        // The cross stands on the right edge of the page.
+        .pr(edge - 9.0)
+        .center_y()
+        .justify_between()
+        .child(label("Settings", sans(13.0, 600.0), p.ink))
+        .child(icon_button(p, "set-close", &CLOSE, 10.0, "Close").help_keys(["Esc"]).on_press(|s: &mut App| s.settings_open = false));
+
+    let mut nav = col().key("set-nav").w(nav_width(v) - BLEED).h_full().role("tablist");
+    for (id, name) in SECS {
         let on = s.set_sec == id;
-        let mut tab = row().key(format!("nav-{lbl}"));
-        // The open section's tab takes the focus, so no text field shows a caret unasked.
+        let mut tab = row()
+            .key(format!("nav-{name}"))
+            .h(ROW_H)
+            .ml(edge - 10.0)
+            .mr(edge - 10.0 - BLEED)
+            .px(10.0)
+            .center_y()
+            .radius(6.0)
+            .hover(p.hover)
+            .press(p.act)
+            .hover_group()
+            .role("tab")
+            .label(name)
+            .on_press_tx(move |s: &mut App, tx| {
+                s.set_sec = id;
+                // The pages share one scroll area. Each one starts at its top.
+                tx.scroll_to_instant("set-scroll", 0.0, 0.0);
+            })
+            .child(label(name, sans(13.0, if on { 500.0 } else { 400.0 }), if on { p.ink } else { p.mute }).group_color(p.ink));
+        // The name of the open page takes the focus, so no text field shows a caret unasked.
         if on {
             tab = tab.focusable(true).autofocus();
         }
-        nav = nav.child(
-            tab
-                .h(30.0)
-                .px(10.0)
-                .center_y()
-                .radius(6.0)
-                .fill(if on { p.act } else { Color::TRANSPARENT })
-                .hover(if on { Color::TRANSPARENT } else { p.hover })
-                .press(if on { Color::TRANSPARENT } else { p.act })
-                .hover_group()
-                .role("tab")
-                .on_press_tx(move |s: &mut App, tx| {
-                    s.set_sec = id;
-                    // The sections share one scroll area. Each one starts at its top.
-                    tx.scroll_to_instant("set-scroll", 0.0, 0.0);
-                })
-                .child(label(lbl, sans(13.5, if on { 500.0 } else { 400.0 }), if on { p.ink } else { p.ink2 }).group_color(p.ink)),
-        );
+        nav = nav.child(tab);
     }
+
     let title = SECS.iter().find(|x| x.0 == s.set_sec).map_or("", |x| x.1);
-    let head = row()
-        .key("set-head")
-        .h(58.0)
-        .w_full()
-        .pl(gutter(v))
-        .pr(16.0)
-        .center_y()
-        .justify_between()
-        .child(label(title, sans(17.0, 600.0), p.ink))
-        .child(icon_button(p, "set-close", &CLOSE_THIN, 10.0, "Close").help_keys(["Esc"]).on_press(|s: &mut App| s.settings_open = false));
-    let body = match s.set_sec {
+    let page = match s.set_sec {
         Sec::Appearance => appearance(v),
         Sec::Editor => editor(v),
         Sec::Files => files(v),
@@ -59,28 +82,25 @@ pub fn settings(v: V) -> El {
         Sec::Mcp => settings_mcp::mcp(v),
         Sec::Keys => keys(v),
     };
-    let content = col()
-        .key("set-content")
-        .grow(1.0)
-        .min_w(0.0)
-        .h_full()
-        .child(head)
-        .child(scroll_area(
-            v,
-            "set-scroll",
-            col().scroll(ScrollSpec { stick_bottom: false }).scroll_edge_fade(24.0).scroll_margin(24.0).child(col().key(format!("set-body-{title}")).w_full().px(gutter(v)).pb(28.0).child(body)),
-        ));
+    // The first line stands beside the first name of the list.
+    let page = col().key(format!("set-body-{title}")).w_full().pl(BLEED).pr(edge).pb(28.0).mt(-LINE_PAD - 1.0).child(page);
+    let content = col().key("set-content").grow(1.0).min_w(0.0).h_full().label(title).child(scroll_area(
+        v,
+        "set-scroll",
+        col().scroll(ScrollSpec { stick_bottom: false }).scroll_edge_fade(24.0).scroll_margin(24.0).child(page),
+    ));
+
     // The shadow sits on an outer box: a rounded clip would cut it off.
-    let panel = shadows(el(), theme::settings_shadows(p))
+    let sheet = shadows(el(), theme::settings_shadows(p))
         .key("settings-frame")
         .w_full()
-        .max_w(780.0)
-        .h(640.0f32.min(v.vh - 48.0))
+        .max_w(W)
+        .h(H.min(v.vh - 2.0 * AROUND))
         .radius(12.0)
         .fill(p.bg)
         .transition(dialog_motion())
         .child(
-            row()
+            col()
                 .key("settings")
                 .w_full()
                 .h_full()
@@ -89,231 +109,200 @@ pub fn settings(v: V) -> El {
                 .role("dialog")
                 .label("Settings")
                 .modal(true, |s: &mut App| s.settings_open = false)
-                .child(nav)
-                .child(content),
+                .child(head)
+                .child(row().key("set-main").grow(1.0).min_h(0.0).w_full().child(nav).child(content)),
         );
     col()
         .key("set-layer")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .paint_order(40)
         .fill(p.scrim_settings)
-        .padding(24.0)
+        .padding(AROUND)
         .center()
-        .child(panel)
+        .child(sheet)
 }
 
-/// Whether the window is so narrow that the page list and the margins get smaller.
+/// Whether the window is so narrow that the list of pages and the margins get smaller.
 fn compact(v: V) -> bool {
-    v.vw < 748.0
+    v.vw < W + 2.0 * AROUND
 }
 
 fn nav_width(v: V) -> f32 {
-    if compact(v) { 150.0 } else { 190.0 }
+    if compact(v) { 140.0 } else { 188.0 }
 }
 
+/// The space at the sides of the sheet.
 fn gutter(v: V) -> f32 {
-    if compact(v) { 20.0 } else { 32.0 }
+    if compact(v) { 20.0 } else { 28.0 }
 }
 
-/// The width of the settings body, for grids that fit columns to it.
+/// The width of a page.
 pub fn body_width(v: V) -> f32 {
-    (v.vw - 48.0).min(780.0) - nav_width(v) - 2.0 * gutter(v)
+    (v.vw - 2.0 * AROUND).min(W) - nav_width(v) - gutter(v)
 }
 
-/// Whether a wide control goes under its text, because the body has no room for both in a row.
+/// Whether a wide control goes under its name, because the page has no room for both in a row.
 pub fn stacked(v: V) -> bool {
-    body_width(v) < 430.0
+    body_width(v) < 400.0
 }
 
-/// A settings row: a title and description on the left, a control on the right.
-pub fn row_(v: V, key: &str, title: &str, desc: Option<&str>, control: El) -> El {
-    let p = v.p;
-    let mut left = col().key("text").grow(1.0).shrink().min_w(0.0).child(label(title, sans(14.0, 500.0), p.ink));
-    if let Some(d) = desc {
-        left = left.child(desc_text(v, d));
-    }
-    row().key(key).w_full().gap(24.0).py(16.0).center_y().border_sides([1.0, 0.0, 0.0, 0.0], p.line).border_layout().child(left).child(control)
-}
-
-/// `row_` for a wide control. In a narrow window the control goes under the text.
-pub fn row_wide(v: V, key: &str, title: &str, desc: Option<&str>, control: El) -> El {
-    if stacked(v) {
-        block(v, key, title, desc).child(row().w_full().mt(12.0).child(control))
-    } else {
-        row_(v, key, title, desc, control)
+/// The name of a line, with a note under it when the name does not say enough.
+fn name(v: V, title: &str, note: Option<&str>) -> El {
+    let c = col().key("text").min_w(0.0).child(row().min_h(CONTROL).center_y().child(text(title).font(sans(13.0, 400.0).lh(18.0)).color(v.p.ink).wrap()));
+    match note {
+        Some(n) => c.child(note_text(v, n)),
+        None => c,
     }
 }
 
-pub fn desc_text(v: V, d: &str) -> El {
-    text(d).font(sans(12.5, 400.0).lh(12.5 * 1.45)).color(v.p.mute).wrap().mt(3.0).w_full()
+/// The small text under the name of a line.
+pub fn note_text(v: V, words: &str) -> El {
+    text(crate::md::pretty(words)).font(sans(12.0, 400.0).lh(17.0)).color(v.p.mute).wrap().w_full().mt(-4.0).pb(4.0)
 }
 
-/// A block with a title and description over its own content.
-pub fn block(v: V, key: &str, title: &str, desc: Option<&str>) -> El {
-    let p = v.p;
-    let mut c = col().key(key).w_full().py(16.0).border_sides([1.0, 0.0, 0.0, 0.0], p.line).border_layout().child(label(title, sans(14.0, 500.0), p.ink));
-    if let Some(d) = desc {
-        c = c.child(desc_text(v, d));
+/// A line of a page: its name at the left and its control at the right.
+pub fn line(v: V, key: &str, title: &str, note: Option<&str>, control: El) -> El {
+    row()
+        .key(key)
+        .w_full()
+        .py(LINE_PAD)
+        .gap(24.0)
+        .items_start()
+        .child(name(v, title, note).grow(1.0).shrink())
+        .child(row().key("control").min_h(CONTROL).shrink().min_w(0.0).center_y().child(control))
+}
+
+/// `line` for a wide control. In a narrow window the control goes under the name.
+pub fn line_wide(v: V, key: &str, title: &str, note: Option<&str>, control: El) -> El {
+    if stacked(v) { block(v, key, title, note, control) } else { line(v, key, title, note, control) }
+}
+
+/// `line_wide` for a segmented control. Under its name, the first word starts at the left edge.
+pub fn line_seg(v: V, key: &str, title: &str, note: Option<&str>, control: El) -> El {
+    line_wide(v, key, title, note, if stacked(v) { control.ml(-SEG_PAD) } else { control })
+}
+
+/// A name over its own content, which takes the whole width.
+pub fn block(v: V, key: &str, title: &str, note: Option<&str>, content: El) -> El {
+    col().key(key).w_full().py(LINE_PAD).child(name(v, title, note)).child(row().key("content").w_full().child(content.shrink().min_w(0.0)))
+}
+
+/// The lines of a page, in groups with space between them.
+pub fn page(key: &str, groups: Vec<Vec<El>>) -> El {
+    let mut c = col().key(key).w_full();
+    for (i, lines) in groups.into_iter().filter(|g| !g.is_empty()).enumerate() {
+        c = c.child(col().key(format!("group-{i}")).w_full().mt(if i == 0 { 0.0 } else { GROUP }).children(lines));
     }
     c
 }
 
-fn appearance(v: V) -> El {
+/// The list behind a select, by the key of its button.
+pub fn pick(v: V, key: &str) -> Option<Pick> {
     let set = v.s.settings();
-    let theme_seg = |id: &'static str, l: &str| seg(l, set.theme == id, move |s, _| s.set_theme(id));
-    let prev = |id: &'static str, l: &str| seg(l, set.preview_font == id, move |s, _| s.settings_mut().preview_font = id.into());
-    let mode_desc = if theme::omarchy().is_some() {
-        "Match system follows the light or dark mode of your Omarchy theme."
-    } else {
-        "Match system follows the light or dark setting of your OS."
-    };
-    col()
-        .key("appearance")
-        .w_full()
-        .child(row_wide(v, "theme", "Mode", Some(mode_desc), settings_seg(v.p, "theme-seg", vec![theme_seg("light", "Light"), theme_seg("dark", "Dark"), theme_seg("system", "Match system")])))
-        .child(theme_grid(v, false))
-        .child(theme_grid(v, true))
-        .child(accent_block(v))
-        .child(row_wide(v, "prev-font", "Preview typeface", Some("Used when reading a note in preview."), settings_seg(v.p, "prev-seg", vec![prev("serif", "Serif"), prev("sans", "Sans")])))
+    Some(match key {
+        "pick-light" => themes(v, false),
+        "pick-dark" => themes(v, true),
+        "pick-font" => Pick {
+            of: "Font",
+            choices: EDITOR_FONTS.iter().map(|f| Choice { family: Some(f.family), ..Choice::new(f.id, f.label) }).collect(),
+            value: theme::editor_font(&set.font).id.into(),
+            run: Rc::new(|s, id, tx| {
+                s.settings_mut().font = id.into();
+                tx.set_font_families("Instrument Sans", theme::editor_font(id).name);
+            }),
+        },
+        "pick-new-in" => {
+            let folders = v.s.folder_list();
+            // The folder can be gone. New notes go in the root then.
+            let value = Some(set.new_folder.clone()).filter(|f| folders.contains(f)).unwrap_or_default();
+            let mut choices = vec![Choice::new("", "Folder root")];
+            choices.extend(folders.into_iter().map(|f| Choice::new(f.clone(), f)));
+            Pick { of: "New notes go in", choices, value, run: Rc::new(|s, f, _| s.settings_mut().new_folder = f.into()) }
+        }
+        _ => settings_sync::pick(v, key)?,
+    })
 }
 
-/// The themes for light or dark mode as cards, each with a small picture of its colours.
-fn theme_grid(v: V, dark: bool) -> El {
-    let p = v.p;
-    let s = v.s;
-    let picked = s.theme_id(dark);
-    let accent = s.settings().accent.clone();
-    let mut items: Vec<(&'static str, &'static str)> = theme::THEMES.iter().filter(|t| t.dark == dark).map(|t| (t.id, t.name)).collect();
+/// The themes for light or dark mode.
+fn themes(v: V, dark: bool) -> Pick {
+    let accent = &v.s.settings().accent;
+    let choice = |id: &'static str, name: &'static str| Choice { theme: Some(theme::themed(id, dark, accent)), ..Choice::new(id, name) };
+    let mut choices: Vec<Choice> = theme::THEMES.iter().filter(|t| t.dark == dark).map(|t| choice(t.id, t.name)).collect();
     if theme::omarchy().is_some() {
-        items.push(("omarchy", "Omarchy"));
+        choices.push(choice("omarchy", "Omarchy"));
     }
-    let cols = (((body_width(v) + 10.0) / 140.0).floor() as usize).clamp(2, 4);
-    let cw = ((body_width(v) - 10.0 * (cols as f32 - 1.0)) / cols as f32).floor();
-    let slot = if dark { "dark" } else { "light" };
-    let mut grid = col().key(format!("{slot}-themes")).w_full().gap(10.0).mt(14.0);
-    for chunk in items.chunks(cols) {
-        let mut r = row().w_full().gap(10.0);
-        for &(id, name) in chunk {
-            let tp = theme::themed(id, dark, &accent);
-            let on = picked == id;
-            let picture = row()
-                .key("picture")
-                .w_full()
-                .h(54.0)
-                .radius(6.0)
-                .fill(tp.bg)
-                .border(1.0, tp.line)
-                .border_layout()
-                .clip_rounded(6.0)
-                .child(el().w(20.0).h_full().fill(tp.side))
-                .child(
-                    col()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .px(10.0)
-                        .pt(11.0)
-                        .gap(6.0)
-                        .child(el().w(44.0).h(5.0).radius(2.5).fill(tp.ink))
-                        .child(el().w(62.0).h(4.0).radius(2.0).fill(tp.mute))
-                        .child(row().gap(4.0).child(el().w(20.0).h(4.0).radius(2.0).fill(tp.acc)).child(el().w(28.0).h(4.0).radius(2.0).fill(tp.mark))),
-                );
-            let mut card = col()
-                .key(format!("theme-{slot}-{id}"))
-                .w(cw)
-                .gap(8.0)
-                .padding(6.0)
-                .pb(8.0)
-                .radius(9.0)
-                .border(1.0, if on { p.acc } else { Color::TRANSPARENT })
-                .border_layout()
-                .hover(p.hover)
-                .press(p.act)
-                .role("radio")
-                .checked(on)
-                .label(name)
-                .on_press(move |s: &mut App| {
-                    let set = s.settings_mut();
-                    if dark {
-                        set.dark_theme = Some(id.into());
-                    } else {
-                        set.light_theme = Some(id.into());
-                    }
-                    // A pick in the other mode's list switches to that mode, so the change shows.
-                    if set.theme != "system" {
-                        set.theme = if dark { "dark".into() } else { "light".into() };
-                    }
-                })
-                .child(picture)
-                .child(label(name, sans(12.5, if on { 500.0 } else { 400.0 }), if on { p.ink } else { p.ink2 }).truncate());
-            if on {
-                card = card.box_shadow(theme::edge(p.acc));
+    Pick {
+        of: if dark { "Dark theme" } else { "Light theme" },
+        choices,
+        value: v.s.theme_id(dark),
+        run: Rc::new(move |s, id, _| {
+            let set = s.settings_mut();
+            if dark {
+                set.dark_theme = Some(id.into());
+            } else {
+                set.light_theme = Some(id.into());
             }
-            r = r.child(card);
-        }
-        grid = grid.child(r);
+            // A pick for the other mode switches to that mode, so the change shows.
+            if set.theme != "system" {
+                set.theme = if dark { "dark".into() } else { "light".into() };
+            }
+        }),
     }
-    let (title, desc) = if dark { ("Dark theme", "Used in dark mode.") } else { ("Light theme", "Used in light mode.") };
-    block(v, &format!("{slot}-theme"), title, Some(desc)).child(grid)
+}
+
+fn appearance(v: V) -> El {
+    let p = v.p;
+    let set = v.s.settings();
+    let mode = |id: &'static str, l: &str| seg(l, set.theme == id, move |s, _| s.set_theme(id));
+    let font = |id: &'static str, l: &str| seg(l, set.preview_font == id, move |s, _| s.settings_mut().preview_font = id.into());
+    page(
+        "appearance",
+        vec![
+            vec![
+                line_seg(v, "theme", "Mode", None, segmented(p, "theme-seg", vec![mode("light", "Light"), mode("dark", "Dark"), mode("system", "Match system")])),
+                line(v, "light-theme", "Light theme", None, select(v, "pick-light")),
+                line(v, "dark-theme", "Dark theme", None, select(v, "pick-dark")),
+                line_wide(v, "accent", "Accent colour", None, accents(v)),
+            ],
+            vec![line(v, "prev-font", "Preview font", None, segmented(p, "prev-seg", vec![font("serif", "Serif"), font("sans", "Sans")]))],
+        ],
+    )
 }
 
 /// The accent: the theme's own, a set of swatches, or any `#rrggbb` value.
-fn accent_block(v: V) -> El {
+fn accents(v: V) -> El {
     let p = v.p;
     let s = v.s;
     let current = s.settings().accent.trim().to_lowercase();
-    let own = theme::theme_pal(&s.theme_id(v.dark), v.dark).acc;
-    let set_accent = |s: &mut App, hex: &str| {
-        s.settings_mut().accent = hex.to_string();
-        if let Some(e) = s.fields.get_mut("accent-hex") {
-            e.replace_text(hex.to_string());
-            let n = hex.len();
-            e.set_selection(n, n);
-        }
-    };
-    let mut swatches = row().key("swatches").gap(8.0).center_y().wrap();
+    let mut dots = row().key("swatches").h(CONTROL).gap(8.0).center_y().role("radiogroup");
     for &(hex, name) in theme::ACCENTS {
         let on = current == hex;
-        if hex.is_empty() {
-            swatches = swatches.child(
-                row()
-                    .key("accent-theme")
-                    .h(28.0)
-                    .pl(8.0)
-                    .pr(11.0)
-                    .gap(7.0)
-                    .center_y()
-                    .radius(14.0)
-                    .border(1.0, if on { p.acc } else { p.line })
-                    .border_layout()
-                    .hover(p.hover)
-                    .role("radio")
-                    .checked(on)
-                    .label(name)
-                    .help(name)
-                    .on_press(move |s: &mut App| set_accent(s, ""))
-                    .child(el().size(14.0, 14.0).radius(7.0).fill(own))
-                    .child(label("Theme", sans(12.5, if on { 500.0 } else { 400.0 }), if on { p.ink } else { p.ink2 })),
-            );
-            continue;
-        }
+        let color = if hex.is_empty() { theme::theme_pal(&s.theme_id(v.dark), v.dark).acc } else { theme::hex(hex) };
         let mut dot = el()
-            .key(format!("accent-{}", name.to_lowercase()))
-            .size(24.0, 24.0)
-            .radius(12.0)
-            .fill(theme::hex(hex))
+            .key(format!("accent-{}", if hex.is_empty() { "theme".to_string() } else { name.to_lowercase() }))
+            .size(16.0, 16.0)
+            .radius(8.0)
+            .fill(color)
             .role("radio")
             .checked(on)
             .label(name)
-            .help(format!("{name} {hex}"))
-            .on_press(move |s: &mut App| set_accent(s, hex));
+            .help(name)
+            .on_press(move |s: &mut App| {
+                s.settings_mut().accent = hex.to_string();
+                if let Some(e) = s.fields.get_mut("accent-hex") {
+                    e.replace_text(hex.to_string());
+                    e.set_selection(hex.len(), hex.len());
+                }
+            });
         if on {
-            dot = dot.box_shadow(rune::Shadow { x: 0.0, y: 0.0, blur: 0.0, spread: 4.0, color: p.ink2, inset: false }).box_shadow(rune::Shadow { x: 0.0, y: 0.0, blur: 0.0, spread: 2.0, color: p.bg, inset: false });
+            let ring = |spread, color| rune::Shadow { x: 0.0, y: 0.0, blur: 0.0, spread, color, inset: false };
+            dot = dot.box_shadow(ring(3.5, p.ink)).box_shadow(ring(2.0, p.bg));
         }
-        swatches = swatches.child(dot);
+        dots = dots.child(dot);
     }
     let typed = s.fields.get("accent-hex").map_or_else(|| current.clone(), |e| e.text.clone());
     let bad = !typed.trim().is_empty() && theme::parse_accent(&typed).is_none();
-    let field = super::settings_sync::text_box(v, "accent-hex", current.clone(), "#7a4fba", false, bad, 120.0, |s, t| {
+    let field = settings_sync::text_box(v, "accent-hex", "Accent colour", current, "#7a4fba", false, bad, |s, t| {
         let t = t.trim().to_lowercase();
         if t.is_empty() {
             s.settings_mut().accent = String::new();
@@ -321,167 +310,97 @@ fn accent_block(v: V) -> El {
             s.settings_mut().accent = if t.starts_with('#') { t } else { format!("#{t}") };
         }
     });
-    let custom = row().key("accent-custom").gap(10.0).center_y().mt(12.0).child(label("Custom", sans(12.5, 400.0), p.ink2)).child(el().w(120.0).child(field));
-    block(v, "accent", "Accent colour", Some("Links, tags, buttons and the selection use it.")).child(swatches.mt(14.0)).child(custom)
+    row().key("accents").gap(12.0).center_y().flex_wrap().child(dots).child(el().w(84.0).child(field))
 }
 
 fn editor(v: V) -> El {
     let p = v.p;
     let set = v.s.settings();
-    let mut cards = if stacked(v) { col() } else { row() }.key("font-cards").w_full().gap(10.0).mt(14.0);
-    for f in &EDITOR_FONTS {
-        let on = set.font == f.id;
-        let id = f.id;
-        let mut b = col()
-            .key(format!("font-{id}"))
-            .grow(1.0)
-            .min_w(0.0)
-            .gap(8.0)
-            .pt(12.0)
-            .px(14.0)
-            .pb(14.0)
-            .radius(9.0)
-            .fill(p.bg)
-            .border(1.0, if on { p.acc } else { p.line })
-            .border_layout()
-            .role("radio")
-            .checked(on)
-            .label(f.label)
-            .on_press_tx(move |s: &mut App, tx: &mut Tx| {
-                s.settings_mut().font = id.into();
-                tx.set_font_families("Instrument Sans", theme::editor_font(id).name);
-            })
-            .child(label(f.label, sans(11.5, 400.0), if on { p.acc } else { p.mute }))
-            .child(label("## Field notes", rune::TextStyle::new(15.0, 400.0).family(f.family).lh(22.5), p.ink))
-            .child(label("Rain until 14:00.", rune::TextStyle::new(13.0, 400.0).family(f.family).lh(19.5), p.ink2));
-        if on {
-            b = b.box_shadow(theme::edge(p.acc));
-        }
-        cards = cards.child(b);
-    }
-    let size = set.size;
-    let step = |key: &str, t: &str, d: i32| {
-        row()
-            .key(key)
-            .size(28.0, 26.0)
-            .center()
-            .radius(6.0)
-            .hover(p.hover)
-            .press(p.act)
-            .role("button")
-            .label(if d < 0 { "Smaller" } else { "Larger" })
-            .on_press(move |s: &mut App| {
-                let n = (s.settings().size as i32 + d).clamp(12, 24) as u32;
-                s.settings_mut().size = n;
-            })
-            .child(label(t, sans(15.0, 400.0), p.ink2))
+    let step = |key: &str, glyph, words: &str, d: i32| {
+        icon_button(p, key, glyph, 11.0, words).on_press(move |s: &mut App| {
+            let n = (s.settings().size as i32 + d).clamp(12, 24) as u32;
+            s.settings_mut().size = n;
+        })
     };
-    let size_ctl = row()
+    let size = row()
         .key("size-ctl")
-        .gap(2.0)
-        .padding(2.0)
-        .radius(8.0)
-        .fill(p.side)
+        .mr(-8.0)
         .center_y()
-        .child(step("size-down", "−", -1))
-        .child(row().key("size-label").min_w(48.0).justify_center().child(label(format!("{size} px"), mono(12.0, 400.0), p.ink)))
-        .child(step("size-up", "+", 1));
+        .child(step("size-down", &MINUS, "Smaller", -1))
+        .child(row().key("size-label").w(28.0).justify_center().child(label(set.size.to_string(), sans(13.0, 400.0).features("'tnum' 1"), p.ink)))
+        .child(step("size-up", &PLUS, "Larger", 1));
     let width = |id: &'static str, l: &str| seg(l, set.width == id, move |s, _| s.settings_mut().width = id.into());
-    let mut c = col()
-        .key("editor-set")
-        .w_full()
-        .child(block(v, "font", "Editor font", Some("Monospaced, so Markdown syntax lines up as you type.")).child(cards))
-        .child(row_(v, "size", "Font size", None, size_ctl))
-        .child(row_wide(v, "width", "Line width", Some("Readable keeps lines to about 72 characters."), settings_seg(p, "width-seg", vec![width("readable", "Readable"), width("full", "Full width")])));
     type Get = fn(&crate::store::Settings) -> bool;
     type Set = fn(&mut crate::store::Settings);
-    let toggles: [(&str, &str, &str, Get, Set); 5] = [
-        ("toolbar", "Formatting toolbar", "Buttons for bold, links, lists and images at the bottom of the note.", |s| s.toolbar, |s| s.toolbar = !s.toolbar),
-        ("spell", "Spell check", "Underline misspelled words while you type.", |s| s.spellcheck, |s| s.spellcheck = !s.spellcheck),
-        ("lists", "Continue lists", "Pressing Enter in a list starts the next item.", |s| s.continue_lists, |s| s.continue_lists = !s.continue_lists),
-        ("dim", "Dim other paragraphs in focus mode", "Only the paragraph you are writing stays at full strength.", |s| s.dim_focus, |s| s.dim_focus = !s.dim_focus),
-        ("typewriter", "Typewriter scrolling in focus mode", "Keeps the line you are typing near the middle of the window.", |s| s.typewriter, |s| s.typewriter = !s.typewriter),
-    ];
-    for (key, t, d, get, flip) in toggles {
-        // The framework has no spell checker on Linux.
-        if key == "spell" && cfg!(target_os = "linux") {
-            continue;
-        }
-        c = c.child(row_(v, key, t, Some(d), switch(p, &format!("{key}-switch"), get(set), t, move |s, _| flip(s.settings_mut()))));
+    let toggle = |key: &str, words: &str, get: Get, flip: Set| line(v, key, words, None, switch(p, &format!("{key}-switch"), get(set), words, move |s, _| flip(s.settings_mut())));
+    let mut writing = vec![toggle("toolbar", "Format buttons under the note", |s| s.toolbar, |s| s.toolbar = !s.toolbar)];
+    // The framework has no spell checker on Linux.
+    if !cfg!(target_os = "linux") {
+        writing.push(toggle("spell", "Spell check", |s| s.spellcheck, |s| s.spellcheck = !s.spellcheck));
     }
-    c
+    writing.push(toggle("lists", "Enter continues a list", |s| s.continue_lists, |s| s.continue_lists = !s.continue_lists));
+    page(
+        "editor-set",
+        vec![
+            vec![
+                line(v, "font", "Font", None, select(v, "pick-font")),
+                line(v, "size", "Font size", None, size),
+                line_seg(v, "width", "Line width", None, segmented(p, "width-seg", vec![width("readable", "Readable"), width("full", "Full width")])),
+            ],
+            writing,
+            vec![
+                toggle("dim", "Focus mode dims the other paragraphs", |s| s.dim_focus, |s| s.dim_focus = !s.dim_focus),
+                toggle("typewriter", "Focus mode centres the current line", |s| s.typewriter, |s| s.typewriter = !s.typewriter),
+            ],
+        ],
+    )
 }
 
 fn files(v: V) -> El {
     let p = v.p;
     let s = v.s;
     let path = s.vault.as_ref().map_or(String::new(), |x| crate::store::tilde(&x.path));
-    let loc = row()
-        .key("location")
-        .w_full()
-        .gap(24.0)
-        .py(16.0)
-        .center_y()
-        .border_sides([1.0, 0.0, 0.0, 0.0], p.line)
-        .border_layout()
-        .child(
-            col()
-                .key("text")
-                .grow(1.0)
-                .shrink()
-                .min_w(0.0)
-                .child(label("Folder location", sans(14.0, 500.0), p.ink))
-                .child(text(path).font(mono(12.0, 400.0)).color(p.mute).wrap().wrap_anywhere().mt(4.0).w_full()),
-        )
-        .child(outline_button(p, "switch", "Switch folder…", 30.0, |s, tx| s.go_welcome(tx)));
-    let cur = s.settings().new_folder.clone();
-    let mut opts = row().key("folder-opts").w_full().flex_wrap().gap(6.0).mt(12.0);
-    let mut list = vec![(String::new(), "Folder root".to_string())];
-    list.extend(s.folder_list().into_iter().map(|f| (f.clone(), format!("{f}/"))));
-    for (i, (val, lbl)) in list.into_iter().enumerate() {
-        let on = cur == val;
-        opts = opts.child(super::widgets::choice(p, format!("nf-{i}"), &lbl, on).role("radio").on_press(move |s: &mut App| s.settings_mut().new_folder = val.clone()));
-    }
-    let upd = s.settings().update_links;
-    col()
-        .key("files-set")
-        .w_full()
-        .child(loc)
-        .child(block(v, "new-in", "New notes go in", Some("Notes created from links and the switcher land here too.")).child(opts))
-        .child(row_(
-            v,
-            "links",
-            "Update links when renaming",
-            Some("Rewrites [[links]] in other notes so they still point to the renamed file."),
-            switch(p, "links-switch", upd, "Update links when renaming", |s, _| {
-                let u = s.settings().update_links;
-                s.settings_mut().update_links = !u;
-            }),
-        ))
-        .child(row_(v, "sample", "Sample notes", Some("Put Field Notes back the way it started."), outline_button(p, "restore", "Restore", 30.0, |s, tx| s.reset_sample(tx))))
-        .child(updates(v))
+    page(
+        "files-set",
+        vec![
+            vec![
+                line(v, "location", "Folder", Some(&path), quiet_button(p, "switch", "Switch folder…", |s, tx| s.go_welcome(tx))),
+                line(v, "new-in", "New notes go in", None, select(v, "pick-new-in")),
+                line(
+                    v,
+                    "links",
+                    "Update links when you rename a note",
+                    None,
+                    switch(p, "links-switch", s.settings().update_links, "Update links when you rename a note", |s, _| {
+                        let u = s.settings().update_links;
+                        s.settings_mut().update_links = !u;
+                    }),
+                ),
+            ],
+            vec![updates(v), line(v, "sample", "Sample notes", Some("Restore puts Field Notes back as it was at the start."), quiet_button(p, "restore", "Restore", |s, tx| s.reset_sample(tx)))],
+        ],
+    )
 }
 
 /// The update check: the version, "Check now" and the switch.
 fn updates(v: V) -> El {
     let p = v.p;
     let s = v.s;
-    let on = s.settings().check_updates;
-    let mut desc = format!("This is version {}. Quire asks GitHub for a new release when it starts and every 6 hours, and shows Update at the top right.", crate::update::CURRENT);
+    let mut note = format!("This is version {}. Quire asks GitHub when it starts and every 6 hours.", crate::update::CURRENT);
     if let Some(m) = &s.update.message {
-        desc = format!("{desc} {m}");
+        note = format!("{note} {m}");
     }
     let now = if s.update.checking() { "Checking…" } else { "Check now" };
     let control = row()
         .key("update-controls")
-        .gap(12.0)
+        .gap(14.0)
         .center_y()
-        .child(outline_button(p, "check-now", now, 30.0, |s, _| s.check_updates_now()))
-        .child(switch(p, "updates-switch", on, "Check for updates", |s, _| {
+        .child(quiet_button(p, "check-now", now, |s, _| s.check_updates_now()))
+        .child(switch(p, "updates-switch", s.settings().check_updates, "Check for updates", |s, _| {
             let u = s.settings().check_updates;
             s.settings_mut().check_updates = !u;
         }));
-    row_wide(v, "updates", "Check for updates", Some(&desc), control)
+    line_wide(v, "updates", "Check for updates", Some(&note), control)
 }
 
 /// Every shortcut, in the order you meet them: the notes, the view, the writing.
@@ -495,37 +414,20 @@ fn keys(v: V) -> El {
         ("Search all notes", &["Mod", "Shift", "F"]),
     ];
     const VIEW: &[Row] = &[
-        ("Source / preview", &["Mod", "E"]),
+        ("Source or preview", &["Mod", "E"]),
         ("Focus mode", &["Mod", "."]),
-        ("Toggle sidebar", &["Mod", "\\"]),
+        ("Sidebar", &["Mod", "\\"]),
         ("Settings", &["Mod", ","]),
     ];
     const WRITING: &[Row] = &[("Bold", &["Mod", "B"]), ("Italic", &["Mod", "I"]), ("Link", &["Mod", "K"]), ("Insert an image", &["Mod", "Shift", "I"])];
-    let line = |key: String, l: &str, kb: String, first: bool| {
-        let r = row()
-            .key(key)
-            .w_full()
-            .gap(16.0)
-            .py(10.0)
-            .center_y()
-            .justify_between()
-            .child(label(l, sans(13.5, 400.0), p.ink))
-            .child(super::widgets::padded(kb, mono(11.5, 400.0), p.ink2, 7.0, 2.0, 2.0).radius(5.0).fill(p.bg).border_sides([1.0, 1.0, 2.0, 1.0], p.line).border_layout());
-        if first { r } else { r.border_sides([1.0, 0.0, 0.0, 0.0], p.line).border_layout() }
+    let line = |words: &str, keys: String| {
+        row().key(format!("key-{words}")).h(ROW_H).w_full().gap(16.0).center_y().justify_between().child(label(words, sans(13.0, 400.0), p.ink)).child(label(keys, sans(13.0, 400.0), p.mute))
     };
-    let mut c = col().key("keys").w_full();
-    for (g, (name, rows)) in [("notes", NOTES), ("view", VIEW), ("writing", WRITING)].into_iter().enumerate() {
-        let mut all: Vec<(&str, String)> = rows.iter().map(|(l, ks)| (*l, k(ks))).collect();
-        if g == 0 {
-            all.push(("Follow a [[link]]", mod_click()));
-        }
-        if g == 1 && !cfg!(target_os = "macos") {
-            all.push(("Quit", k(&["Mod", "Q"])));
-        }
-        c = c.child(label(name, mono(11.0, 400.0), p.mute).pt(if g == 0 { 2.0 } else { 26.0 }).pb(4.0));
-        for (i, (l, kb)) in all.into_iter().enumerate() {
-            c = c.child(line(format!("key-{name}-{i}"), l, kb, i == 0));
-        }
+    let lines = |rows: &[Row]| rows.iter().map(|(words, keys)| line(words, k(keys))).collect::<Vec<_>>();
+    let (mut notes, mut view) = (lines(NOTES), lines(VIEW));
+    notes.push(line("Follow a [[link]]", mod_click()));
+    if !cfg!(target_os = "macos") {
+        view.push(line("Quit", k(&["Mod", "Q"])));
     }
-    c
+    page("keys", vec![notes, view, lines(WRITING)]).pt(LINE_PAD + 1.0)
 }

@@ -71,6 +71,7 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     };
     // A shortcut closes an open menu, as a press beside the menu does.
     s.vault_menu = false;
+    s.fmt_menu = false;
     s.tree_menu = None;
     run(s, tx);
     true

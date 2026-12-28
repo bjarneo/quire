@@ -607,13 +607,13 @@ fn checked(tree: &Value, name: &str) -> Option<bool> {
     tree["children"].as_array()?.iter().find_map(|c| checked(c, name))
 }
 
-/// "Drafts/" hides the folders in it too, so their chips show that.
+/// "Drafts" hides the folders in it too, so their lines show that.
 #[test]
 fn a_folder_in_a_hidden_folder_shows_as_hidden() {
     let (_env, _home) = home("chips");
     let notes = Notes::new("chips-notes", &[("A.md", ""), ("Drafts/B.md", ""), ("Drafts/Old/C.md", ""), ("Drafts two/D.md", "")]);
     let mut rt = settings_page(&notes);
-    let shown = |rt: &rune::Runtime<crate::app::App>| ["root notes", "Drafts/", "Drafts/Old/", "Drafts two/"].map(|name| checked(&rt.accessibility_json(), name).expect(name));
+    let shown = |rt: &rune::Runtime<crate::app::App>| ["Notes in the folder root", "Drafts", "Drafts/Old", "Drafts two"].map(|name| checked(&rt.accessibility_json(), name).expect(name));
     assert_eq!(shown(&rt), [true; 4]);
     let (x, y) = rt.find("set-scroll").unwrap();
     rt.pointer_move(x, y);
@@ -671,8 +671,13 @@ fn ask_before_changes_stops_a_change_and_says_so() {
     let e = notes.call_with(m, "update_note", json!({ "path": "A.md", "content": "new" })).unwrap_err();
     assert!(e.contains("Ask before changes"), "{e}");
     assert_eq!(notes.read("A.md"), "# A");
-    let page = settings_page(&notes).accessibility_json().to_string();
-    assert!(page.contains("While this is on, tools that write give an error."), "{page}");
+    // Without the right to write there is no change to ask about, so the page has no such line.
+    let mut rt = settings_page(&notes);
+    for (access, shows) in [("read", false), ("write", true)] {
+        rt.update(|s, _| s.settings_mut().mcp.access = access.into());
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.accessibility_json().to_string().contains("While this is on, tools that write give an"), shows, "{access}");
+    }
 }
 
 /// An AI app can make a note in new folders. Settings can hide each of them.

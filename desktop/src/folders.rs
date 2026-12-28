@@ -21,11 +21,14 @@ pub struct DragNote {
     pub pin: bool,
 }
 
-/// What the tree's menu was opened on.
+/// What a menu was opened on. The menu of a note opens on its row in the tree, on its tab, and
+/// from the button at the end of the title bar.
 #[derive(Clone, Debug, PartialEq)]
 pub enum MenuOn {
     Folder(String),
     Note(String),
+    Tab(String),
+    Bar(String),
     Root,
 }
 
@@ -149,11 +152,9 @@ impl App {
         if !parent.is_empty() {
             self.expanded.insert(parent.to_string());
         }
-        self.persist.left_open = true;
-        self.left_panel = crate::app::Panel::Files;
-        self.focus = false;
+        self.close_menus();
+        self.show_sidebar(crate::app::Panel::Files);
         self.new_folder = Some(NewFolder { parent: parent.to_string(), edit });
-        self.tree_menu = None;
         tx.focus("new-folder", false);
     }
 
@@ -267,6 +268,7 @@ impl App {
     pub fn open_tree_menu(&mut self, on: MenuOn, x: f32, y: f32) {
         self.tree_menu = Some(TreeMenu { x, y, on, confirm: false });
         self.vault_menu = false;
+        self.fmt_menu = false;
     }
 
     /// The notes inside `folder`, its subfolders included.

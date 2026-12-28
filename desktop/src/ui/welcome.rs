@@ -1,173 +1,123 @@
-//! The welcome screen: create or open a folder, or pick a recent one.
+//! The welcome screen: the folders that were open before, and two buttons for another one.
 
-use rune::{Color, El, ScrollSpec, col, el, icon, row, text, text_input};
+use rune::{El, ScrollSpec, col, el, icon, row, text, text_input};
 
 use super::scroll_bar::scroll_area;
-use super::widgets::{FOLDER_OPEN, FOLDER_PLUS, MARK, MARK_ON_INK, dots, field_box, label, outline_button, primary_button};
-use super::{V, baseline_shift};
+use super::widgets::{CLOSE, MARK, MARK_ON_INK, field_box, icon_button, label, primary_button, quiet_button};
+use super::{BAR_H, V, baseline_shift};
 use crate::app::App;
 use crate::store::tilde;
-use crate::theme::{mono, sans};
+use crate::theme::sans;
+
+/// The size of the mark. The letters of the name are as high as the mark.
+const MARK_SIZE: f32 = 32.0;
 
 pub fn welcome(v: V) -> El {
     let p = v.p;
     let s = v.s;
-    let bar = row()
-        .key("welcome-bar")
-        .h(42.0)
-        .w_full()
-        .pl(14.0)
-        .center_y()
-        .window_drag()
-        .child(dots(p))
-        .child(el().grow(1.0))
-        .child(el().w(v.trailing));
-
-    // The logo's horizontal lockup: the mark, a gap of a quarter of its width, the wordmark.
-    let lockup = row()
-        .key("lockup")
-        .gap(14.0)
-        .center_y()
-        .label("Quire")
-        // The mark stands in from the edge of its box by 16 of 100. The left edge of its front
-        // sheet lines up with the text under it.
-        .child(icon(if p.dark { &MARK_ON_INK } else { &MARK }, 48.0).ml(-48.0 * 0.16).a11y_hidden())
-        .child(label("quire", sans(52.0, 600.0).lh(52.0).tracking(-0.045 * 52.0), p.ink).a11y_hidden());
-    let title = col()
+    let brand = col()
         .key("brand")
-        .gap(12.0)
-        .child(lockup)
-        .child(label("A plain editor for folders of Markdown files.", mono(12.5, 400.0).lh(20.0), p.mute));
+        .gap(8.0)
+        .child(
+            row()
+                .key("lockup")
+                .gap(MARK_SIZE * 0.28)
+                .center_y()
+                .label("Quire")
+                // The mark stands in from the edge of its box by 16 of 100. The left edge of its
+                // front sheet lines up with the text under it.
+                .child(icon(if p.dark { &MARK_ON_INK } else { &MARK }, MARK_SIZE).ml(-MARK_SIZE * 0.16).a11y_hidden())
+                .child(label("quire", sans(35.0, 600.0).lh(MARK_SIZE).tracking(-0.045 * 35.0), p.ink).a11y_hidden()),
+        )
+        .child(label("A plain editor for folders of Markdown files.", sans(13.0, 400.0), p.mute));
 
-    let actions = match &s.creating {
-        None => col()
-            .key("actions")
-            .gap(8.0)
-            .child(card(v, "create", &FOLDER_PLUS, "Create a new folder", "Start with an empty folder in your documents.", |s, tx| {
-                let mut e = rune::TextEdit::new("");
-                e.focused = true;
-                s.creating = Some(e);
-                tx.focus("new-vault", false);
-            }))
-            .child(card(v, "open", &FOLDER_OPEN, "Open a folder…", "Use any folder of .md files you already have.", |s, tx| s.open_folder_dialog(tx))),
-        Some(edit) => {
-            let path = tilde(&s.new_vault_path());
-            col()
-                .key("creating")
-                .gap(12.0)
-                .padding(16.0)
-                .border(1.0, p.line)
-                .border_layout()
-                .radius(10.0)
-                .child(label("folder name", mono(11.0, 400.0), p.mute))
-                .child(
-                    field_box(p, "new-vault-box", false)
-                        .h(38.0)
-                        .px(12.0)
-                        .radius(8.0)
-                        .child(
-                            text_input(edit, sans(14.0, 400.0))
-                                .key("new-vault")
-                                .single_line()
-                                .grow(1.0)
-                                .color(p.ink)
-                                .placeholder("My notes", p.mute)
-                                .caret(p.ink, p.sel)
-                                .on_edit(|s: &mut App| s.creating.as_mut().unwrap_or(&mut s.closed_field))
-                                .on_submit(|s: &mut App, tx| s.create_vault(tx)),
-                        ),
-                )
-                .child(label(path, mono(11.5, 400.0), p.mute))
-                .child(
-                    row()
-                        .key("create-buttons")
-                        .gap(8.0)
-                        .justify_end()
-                        .child(outline_button(p, "cancel", "Cancel", 32.0, |s, _| s.creating = None).px(14.0).radius(8.0))
-                        .child(primary_button(p, "create-go", "Create", 32.0, 16.0, 13.0, |s, tx| s.create_vault(tx))),
-                )
-        }
-    };
-
-    let mut recent = col().key("recent").gap(2.0);
-    if !s.persist.vaults.is_empty() {
-        recent = recent.child(label("recent", mono(11.0, 400.0), p.mute).pb(8.0));
-    }
-    let name_style = sans(14.0, 500.0);
-    let small = mono(11.5, 400.0);
+    let (name_style, small) = (sans(13.0, 500.0), sans(12.0, 400.0));
     let shift = baseline_shift(name_style, small);
+    let mut recent = col().key("recent");
     for (i, r) in s.persist.vaults.iter().enumerate() {
         let n = s.counts.get(&r.path).copied().unwrap_or(0);
-        let path = r.path.clone();
-        let forget = r.path.clone();
+        let (path, forget) = (r.path.clone(), r.path.clone());
         recent = recent.child(
             row()
                 .key(format!("recent-{i}"))
+                .h(36.0)
                 .gap(12.0)
-                .py(9.0)
+                .center_y()
                 .px(10.0)
                 .mx(-10.0)
-                .radius(8.0)
+                .radius(6.0)
                 .hover(p.hover)
                 .press(p.act)
+                .hover_group()
                 .role("button")
                 .label(r.name.clone())
                 .on_press_tx(move |s: &mut App, tx| s.open_vault(path.clone(), tx))
-                .on_secondary_press(move |s: &mut App, _, tx| {
-                    let menu = rune::PopupMenu::new().item(rune::PopupItem::new("forget", "Remove from recent"));
-                    let f = forget.clone();
-                    tx.popup_menu(menu, format!("recent-{i}"), move |s: &mut App, picked, _| {
-                        if picked.as_deref() == Some("forget") {
-                            s.forget_vault(&f);
-                        }
-                    });
-                    let _ = s;
-                })
                 .child(label(r.name.clone(), name_style, p.ink))
-                .child(text(tilde(&r.path)).font(small).color(p.mute).truncate().grow(1.0).shrink().mt(shift))
-                .child(label(format!("{n} {}", if n == 1 { "note" } else { "notes" }), small, p.mute).mt(shift)),
+                .child(text(tilde(&r.path)).font(small).color(p.mute).group_color(p.hint).truncate().grow(1.0).shrink().min_w(0.0).mt(shift))
+                .child(label(format!("{n} {}", if n == 1 { "note" } else { "notes" }), small, p.mute).mt(shift).group_opacity(1.0, 0.0))
+                // The cross takes the place of the count under the pointer.
+                .child(
+                    icon_button(p, "forget", &CLOSE, 9.0, "Remove from this list")
+                        .pin(None, Some(4.0), Some(1.0), None)
+                        .group_opacity(0.0, 1.0)
+                        .on_press(move |s: &mut App| s.forget_vault(&forget)),
+                ),
         );
     }
 
-    let inner = col().key("welcome-inner").w_full().max_w(440.0).gap(40.0).child(title).child(actions).child(recent);
-    let content = col().key("welcome-content").w_full().min_h((v.vh - 42.0).max(0.0)).pt(24.0).px(24.0).pb(72.0).center().child(inner);
+    let mut inner = col().key("welcome-inner").w_full().max_w(420.0).gap(28.0).child(brand);
+    if !s.persist.vaults.is_empty() {
+        inner = inner.child(recent);
+    }
+    let content = col().key("welcome-content").w_full().min_h((v.vh - BAR_H).max(0.0)).pt(24.0).px(24.0).pb(24.0 + BAR_H).center().child(inner.child(actions(v)));
     col()
         .key("welcome")
         .grow(1.0)
         .min_h(0.0)
         .w_full()
-        .fill(p.bg)
-        .child(bar)
+        .child(el().key("welcome-bar").h(BAR_H).w_full().window_drag())
         .child(scroll_area(v, "welcome-scroll", col().scroll(ScrollSpec { stick_bottom: false }).child(content)))
 }
 
-fn card(v: V, key: &str, glyph: &'static rune::Icon, title: &str, desc: &str, run: fn(&mut App, &mut rune::Tx)) -> El {
+/// The two ways to another folder. A new one gets its name in place of the buttons.
+fn actions(v: V) -> El {
     let p = v.p;
-    row()
-        .key(key)
-        .gap(14.0)
-        .py(14.0)
-        .px(16.0)
-        .center_y()
-        .border(1.0, p.line)
-        .border_layout()
-        .radius(10.0)
-        .fill(p.bg)
-        .hover(p.hover)
-        .press(p.act)
-        .hover_group()
-        .role("button")
-        .label(title)
-        .on_press_tx(move |s: &mut App, tx| run(s, tx))
-        .child(icon(glyph, 20.0).color(p.mute).group_color(p.acc))
+    let Some(edit) = &v.s.creating else {
+        return row()
+            .key("actions")
+            .gap(8.0)
+            .child(primary_button(p, "open", "Open a folder…", |s, tx| s.open_folder_dialog(tx)))
+            .child(quiet_button(p, "create", "New folder…", |s, tx| {
+                let mut e = rune::TextEdit::new("");
+                e.focused = true;
+                s.creating = Some(e);
+                tx.focus("new-vault", false);
+            }));
+    };
+    let field = field_box(p, "new-vault-box", false).px(10.0).grow(1.0).child(
+        text_input(edit, sans(13.0, 400.0))
+            .key("new-vault")
+            .single_line()
+            .grow(1.0)
+            .min_w(0.0)
+            .color(p.ink)
+            .placeholder("Folder name", p.hint)
+            .caret(p.ink, p.sel)
+            .label("Folder name")
+            .on_edit(|s: &mut App| s.creating.as_mut().unwrap_or(&mut s.closed_field))
+            .on_submit(|s: &mut App, tx| s.create_vault(tx)),
+    );
+    col()
+        .key("creating")
+        .gap(8.0)
         .child(
-            col()
-                .grow(1.0)
-                .gap(3.0)
-                .child(label(title, sans(14.5, 500.0), p.ink))
-                .child(label(desc, sans(12.5, 400.0), p.mute)),
+            row()
+                .key("create-row")
+                .gap(8.0)
+                .center_y()
+                .child(field)
+                .child(quiet_button(p, "cancel", "Cancel", |s, _| s.creating = None))
+                .child(primary_button(p, "create-go", "Create", |s, tx| s.create_vault(tx))),
         )
-        .child(label("→", mono(15.0, 400.0), p.mute).group_color(p.ink))
-        // The hover border: CSS changes the border colour; this ring fades in over it.
-        .child(el().key("ring").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).radius(10.0).border(1.0, p.mark).fill(Color::TRANSPARENT).group_opacity(0.0, 1.0))
+        .child(text(tilde(&v.s.new_vault_path())).font(sans(12.0, 400.0)).color(p.mute).truncate())
 }

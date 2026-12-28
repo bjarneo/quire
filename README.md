@@ -28,11 +28,11 @@ Quire opens a folder and edits the Markdown files in it. There is no database an
 
 - **Write in Markdown.** Source mode highlights the syntax as you type, in a monospaced font. `Ctrl+E` switches between source and a rendered preview.
 - **Make tables.** Write a table in GitHub Markdown, with a `| --- |` row under the header. The preview shows it with its columns aligned. Colons in that row align a column left, centre or right. A table that is too wide scrolls sideways.
-- **Format with a click.** A floating toolbar at the bottom of the note stays in view while you scroll. It makes text bold, italic or struck through. It also adds headings, links, lists, tasks, quotes, code and images. `Ctrl+B`, `Ctrl+I` and `Ctrl+K` make bold text, italic text and a link. To hide the toolbar on the desktop, turn off **Formatting toolbar** in **Settings > Editor**.
-- **Dictate.** The microphone button in the toolbar starts dictation, and the words go in at the caret. On macOS, it starts the dictation of the system. On Omarchy, it runs `omarchy-dictation` with the backend from **Setup > Defaults > Dictation**. On Android, it opens the voice input of the phone. Other systems show no button.
-- **Lock a note.** The lock button in the toolbar encrypts a note with its own password. A locked note shows no text until you enter the password, and it syncs encrypted.
+- **Format with a click.** The buttons under the note make text bold or italic. They also add headings, lists, tasks, links and images. The `⋯` button next to them has the other formats. On Android, the buttons are above the keyboard. `Ctrl+B`, `Ctrl+I` and `Ctrl+K` make bold text, italic text and a link. To hide the buttons on the desktop, turn off **Format buttons under the note** in **Settings > Editor**.
+- **Dictate.** The microphone button next to the format buttons starts dictation, and the words go in at the caret. On macOS, it starts the dictation of the system. On Omarchy, it runs `omarchy-dictation` with the backend from **Setup > Defaults > Dictation**. On Android, it opens the voice input of the phone. Other systems show no button.
+- **Lock a note.** **Lock with a password…** in the menu of a note encrypts the note with its own password. A locked note shows no text until you enter the password, and it syncs encrypted.
 - **Paste as Markdown.** Formatted text from a web page or a document becomes Markdown, with its headings, lists, links and emphasis. A web address pasted over selected text makes a link.
-- **Add images.** Drag an image onto a note, paste one, or use the image button in the toolbar. Quire copies it into `attachments/` and links it. The preview shows `![alt](path)` and `![[name.png]]` images, and web images too.
+- **Add images.** Drag an image onto a note, paste one, or use the image button. Quire copies it into `attachments/` and links it. The preview shows `![alt](path)` and `![[name.png]]` images, and web images too.
 - **Link notes.** Write `[[Note name]]`, and `Ctrl`-click the link to follow it. A link to a missing note creates the note. When you rename a note, Quire rewrites the links to it.
 - **Find notes and commands.** `Ctrl+O` opens a note when you type letters of its name. `Ctrl+P` runs any command. `Ctrl+Shift+F` searches every note. Tags, such as `#idea`, have their own list.
 - **Sort notes into folders.** Make folders in the file tree, drag notes into them, and use the `+` on a folder to make a note there. To delete a folder, right-click it. The folder moves to `.trash` with its files. In the quick switcher, `Drafts/Idea` makes the note in `Drafts`.
@@ -123,7 +123,7 @@ The desktop app has an MCP server. The Android app has none. Turn on the server 
 }
 ```
 
-Access is read-only by default. Each tool has its own switch, and hidden folders stay out of listings and search. The HTTP transport serves `http://127.0.0.1:3917/mcp` while the app is open and needs the access token from the same page.
+Access is read-only by default. You pick the tools that an app can use. Hidden folders stay out of listings and search. The HTTP transport serves `http://127.0.0.1:3917/mcp` while the app is open and needs the access token from the same page.
 
 To let an AI app create and change notes, select **Read & write** and turn off **Ask before changes**. The tools that rename and delete notes are off until you turn them on.
 
@@ -161,7 +161,7 @@ Each notes folder syncs to its own remote folder, `quire/<folder name>/` unless 
 | [`desktop/`](desktop) | The desktop app, in Rust with Rune. |
 | [`android/`](android) | The Android app, in Kotlin with Jetpack Compose. |
 | [`site/`](site) | The website, static files served by GitHub Pages. |
-| [`design/`](design) | The design prototype that both apps follow. |
+| [`design/`](design) | The first design prototype. The Android app follows it. |
 | [`assets/`](assets) | The brand marks and the fonts, which keep their SIL Open Font License. |
 
 Quire is MIT licensed.

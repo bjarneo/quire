@@ -384,18 +384,18 @@ impl App {
         }
     }
 
-    /// The status bar's sync label, or None when sync is off.
+    /// What the line under the note says about sync, whether it runs now, and whether it failed.
+    /// None when sync is off.
     pub fn sync_label(&self) -> Option<(String, bool, bool)> {
         let sy = &self.settings().sync;
         if sy.provider == "none" || !sy.connected {
             return None;
         }
         if self.sync.busy() {
-            return Some(("syncing…".into(), true, false));
+            return Some(("Syncing…".into(), true, false));
         }
-        if let Some(e) = &self.sync.error {
-            let _ = e;
-            return Some(("sync failed".into(), false, true));
+        if self.sync.error.is_some() {
+            return Some(("Sync failed".into(), false, true));
         }
         Some((sy.last_sync.map_or_else(|| "not synced yet".to_string(), |t| format!("synced {}", ago(t))), false, false))
     }

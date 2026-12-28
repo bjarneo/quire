@@ -81,14 +81,16 @@ fn a_new_theme_or_accent_recolours_the_open_note() {
 
     rt.update(|s, _| orange(s));
     run(&mut rt, 60);
+    // The caret in the first line, the tag and the link have the accent colour. The marks of a
+    // list are muted.
     let accent = lines.map(|l| colours(&rt, l));
-    assert!(accent.iter().zip(&switched).all(|(a, b)| a != b), "a new accent changes each line that has a mark");
+    assert_eq!([0, 1, 2, 3].map(|i| accent[i] != switched[i]), [true, true, false, false], "a new accent changes the caret, the tag and the link");
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&dir2);
 }
 
-/// Every button of the formatting toolbar stays inside the note's area, down to the smallest
-/// window, and the status bar and the title bar keep their parts apart.
+/// Every format button stays inside the note's area, down to the smallest window, and the count
+/// of words stands beside the buttons.
 #[test]
 fn the_window_parts_fit_at_every_width() {
     let _env = crate::scroll_tests::ENV.lock().unwrap_or_else(|e| e.into_inner());
@@ -100,7 +102,9 @@ fn the_window_parts_fit_at_every_width() {
         let right = place(&rt, "outline").map_or(w, |r| r[0]);
         let bar = place(&rt, "toolbar").expect("the toolbar shows");
         assert!(bar[0] >= left && bar[0] + bar[2] <= right, "the toolbar {bar:?} is between {left} and {right} at {w}");
-        for k in ["fmt-bold", "fmt-image", "fmt-lock"] {
+        let words = place(&rt, "words").expect("the count of words shows");
+        assert!(words[0] >= bar[0] + bar[2] && words[0] + words[2] <= right, "the count {words:?} is beside {bar:?} at {w}");
+        for k in ["fmt-bold", "fmt-image", "fmt-more"] {
             let b = place(&rt, k).unwrap_or_else(|| panic!("{k} shows at {w}"));
             assert!(b[0] >= bar[0] && b[0] + b[2] <= bar[0] + bar[2] + 0.5, "{k} {b:?} is inside the toolbar {bar:?} at {w}");
         }
@@ -120,7 +124,7 @@ fn the_dialogs_fit_a_small_window() {
         let page = place(&rt, "set-content").expect("the settings show");
         let row = place(&rt, "theme").expect("the mode row shows");
         let control = place(&rt, "theme-seg").expect("the mode control shows");
-        assert!(control[0] >= row[0] && control[0] + control[2] <= page[0] + page[2], "{control:?} is inside {page:?} at {w}");
+        assert!(control[0] >= page[0] && control[0] + control[2] <= row[0] + row[2], "{control:?} is inside {page:?} at {w}");
         if let Some(text) = place(&rt, "text").filter(|t| t[1] < control[1] + control[3] && control[1] < t[1] + t[3]) {
             assert!(text[0] + text[2] <= control[0] && text[2] > 150.0, "the text {text:?} has room beside {control:?} at {w}");
         }
@@ -131,7 +135,7 @@ fn the_dialogs_fit_a_small_window() {
     });
     rt.set_viewport((520.0, 400.0), 1.0);
     run(&mut rt, 60);
-    let foot = place(&rt, "pal-foot").expect("the key hints show");
-    assert!(foot[1] + foot[3] <= 400.0, "the key hints {foot:?} are inside the window");
+    let palette = place(&rt, "palette").expect("the palette shows");
+    assert!(palette[0] >= 0.0 && palette[0] + palette[2] <= 520.0 && palette[1] + palette[3] <= 400.0, "the palette {palette:?} is inside the window");
     let _ = std::fs::remove_dir_all(&dir);
 }

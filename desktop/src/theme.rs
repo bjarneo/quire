@@ -94,17 +94,25 @@ pub struct Pal {
     pub ring: Color,
     /// The tint of the shadow under a floating surface.
     pub shade: Color,
+    /// Muted text on a fill or on a floating surface: the hint in a field, the folder on the
+    /// marked line of the palette, the shortcut in a menu.
+    pub hint: Color,
 }
 
 impl Pal {
+    /// The palette with the tone of its hints: the muted tone, moved toward the ink until small
+    /// text in it reads on a filled field, both on the page and on a floating surface.
+    fn with_hint(mut self) -> Pal {
+        let filled = |under: Color| blend(under, Color { a: 1.0, ..self.act }, self.act.a);
+        let grounds = [filled(self.bg), filled(self.raised)];
+        let steps = (0..=20).map(|i| blend(self.mute, self.ink, i as f32 / 20.0));
+        self.hint = steps.into_iter().find(|c| grounds.iter().all(|g| contrast(*c, *g) >= 4.5)).unwrap_or(self.ink);
+        self
+    }
+
     /// A primary button while a press holds it.
     pub fn button_press(&self) -> Color {
         self.button_hover.mix(Color::BLACK, 0.14)
-    }
-
-    /// The sidebar with the hover fill on it, as one solid colour.
-    pub fn side_hover(&self) -> Color {
-        blend(self.side, self.hover.alpha(1.0), self.hover.a)
     }
 }
 
@@ -141,7 +149,8 @@ pub fn pal(dark: bool) -> &'static Pal {
             raised: hex("#282622"),
             ring: rgba("#fff0d2", 0.10),
             shade: Color::BLACK,
-        })
+            hint: Color::TRANSPARENT,
+        }.with_hint())
     } else {
         L.get_or_init(|| Pal {
             dark: false,
@@ -171,7 +180,8 @@ pub fn pal(dark: bool) -> &'static Pal {
             raised: hex("#fdfcf9"),
             ring: rgba("#1e1405", 0.10),
             shade: hex("#281c0a"),
-        })
+            hint: Color::TRANSPARENT,
+        }.with_hint())
     }
 }
 
@@ -220,10 +230,6 @@ pub fn mono(size: f32, weight: f32) -> TextStyle {
     TextStyle::new(size, weight).family(MONO).lh(normal_lh(MONO, size))
 }
 
-pub fn serif(size: f32, weight: f32) -> TextStyle {
-    TextStyle::new(size, weight).family(SERIF).lh(normal_lh(SERIF, size))
-}
-
 fn shadow(y: f32, blur: f32, spread: f32, color: Color) -> Shadow {
     Shadow { x: 0.0, y, blur, spread, color, inset: false }
 }
@@ -241,13 +247,7 @@ fn lifted(p: &Pal, y: f32, blur: f32, spread: f32, light: f32) -> [Shadow; 3] {
     [edge(p.ring), shadow(1.0, 3.0, 0.0, p.shade.alpha(near)), shadow(y, blur, spread, p.shade.alpha(far))]
 }
 
-/// `0 1px 2px rgba(40,28,10,.14), 0 0 0 1px rgba(40,28,10,.05)`: the raised segment.
-pub fn seg_shadows(p: &Pal) -> [Shadow; 2] {
-    let (near, line) = if p.dark { (0.35, p.ring.alpha(0.06)) } else { (0.14, p.shade.alpha(0.05)) };
-    [shadow(1.0, 2.0, 0.0, p.shade.alpha(near)), edge(line)]
-}
-
-/// The formatting toolbar and the notices.
+/// The note under the pointer during a drag, and the tooltips.
 pub fn bar_shadows(p: &Pal) -> [Shadow; 3] {
     lifted(p, 8.0, 26.0, -8.0, 0.24)
 }
@@ -385,7 +385,8 @@ pub fn omarchy_pal(src: &str) -> Option<Pal> {
         raised,
         ring,
         shade,
-    })
+        hint: Color::TRANSPARENT,
+    }.with_hint())
 }
 
 /// The layer that dims the window under a dialog: the design's `light` alpha, or a deeper black.
@@ -527,7 +528,9 @@ fn build(t: &ThemeDef) -> Pal {
         raised,
         ring,
         shade,
-    };
+        hint: Color::TRANSPARENT,
+    }
+    .with_hint();
     with_accent(&base, acc)
 }
 
@@ -623,6 +626,20 @@ mod theme_tests {
             // White has no room above it. Its hairline and its shadow lift the surface.
             assert!(step(p.raised, p.bg) >= 0.01 || t.id == "white", "{} raised {}", t.id, step(p.raised, p.bg));
             assert!(contrast(p.mute, p.raised) >= 4.0, "{} mute on a menu: {}", t.id, contrast(p.mute, p.raised));
+        }
+    }
+
+    /// A hint reads in a field and on the marked line of a list. It stays fainter than the text
+    /// that takes its place.
+    #[test]
+    fn every_theme_has_a_hint_that_reads_on_a_fill() {
+        for t in THEMES {
+            let p = theme_pal(t.id, t.dark);
+            for (what, under) in [("a field on the page", p.bg), ("a field in a dialog", p.raised)] {
+                let fill = blend(under, Color { a: 1.0, ..p.act }, p.act.a);
+                assert!(contrast(p.hint, fill) >= 4.5, "{} on {what}: {}", t.id, contrast(p.hint, fill));
+                assert!(contrast(p.ink, fill) >= contrast(p.hint, fill) * 1.25, "{} on {what}: {} beside {}", t.id, contrast(p.ink, fill), contrast(p.hint, fill));
+            }
         }
     }
 

@@ -22,11 +22,11 @@ pub enum Mode {
     Preview,
 }
 
+/// What the sidebar shows: the tree, or the search with the tags under an empty field.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Panel {
     Files,
     Search,
-    Tags,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,12 +92,22 @@ pub struct App {
     pub pins_open: bool,
     pub mode: Mode,
     pub left_panel: Panel,
+    /// The sidebar lies over the note of a narrow window. It closes after a choice.
+    pub drawer: bool,
+    /// The search opened the sidebar, so it closes the sidebar again.
+    side_for_search: bool,
     pub query: TextEdit,
     pub palette: Option<Palette>,
     pub settings_open: bool,
     pub set_sec: Sec,
     pub focus: bool,
     pub vault_menu: bool,
+    /// The menu with the other formats, over the buttons under the note.
+    pub fmt_menu: bool,
+    /// The list of a select in the settings that is open, by the key of its button.
+    pub picking: Option<String>,
+    /// The search field is about to take the keys. It has them once it is on screen.
+    search_waits: bool,
     pub renaming: Option<TextEdit>,
     pub creating: Option<TextEdit>,
     /// Takes the last focus change of a field that a handler has just closed. The field itself
@@ -127,15 +137,14 @@ pub struct App {
     pub(crate) now: std::cell::Cell<f64>,
     /// Note counts for the welcome screen's recent list, read once per visit.
     pub counts: HashMap<PathBuf, usize>,
-    /// Set by a view that wants the editor focused once it exists.
-    pub want_editor_focus: bool,
     /// The note on screen closed and the next one took its place, so that one starts at its top.
     pub(crate) from_top: bool,
     /// The note whose tab the strip last scrolled to.
     tab_in_sight: Option<String>,
     /// The system appearance as the last view saw it, for commands run from keys.
     pub sys_dark: std::cell::Cell<bool>,
-    /// The window height as the last view saw it.
+    /// The size of the window as the last view saw it.
+    pub view_w: std::cell::Cell<f32>,
     pub view_h: std::cell::Cell<f32>,
     pub mcp_copied_at: Option<Instant>,
     pub mcp_http: Option<crate::mcp::HttpServer>,
@@ -194,12 +203,17 @@ pub fn init() -> App {
         pins_open: true,
         mode: Mode::Source,
         left_panel: Panel::Files,
+        drawer: false,
+        side_for_search: false,
         query: TextEdit::new(""),
         palette: None,
         settings_open: false,
         set_sec: Sec::Appearance,
         focus: false,
         vault_menu: false,
+        fmt_menu: false,
+        picking: None,
+        search_waits: false,
         renaming: None,
         creating: None,
         closed_field: TextEdit::new(""),
@@ -219,10 +233,10 @@ pub fn init() -> App {
         state_at: None,
         now: std::cell::Cell::new(0.0),
         counts: HashMap::new(),
-        want_editor_focus: false,
         from_top: false,
         tab_in_sight: None,
         sys_dark: std::cell::Cell::new(false),
+        view_w: std::cell::Cell::new(1280.0),
         view_h: std::cell::Cell::new(800.0),
         mcp_copied_at: None,
         mcp_http: None,
@@ -461,10 +475,22 @@ impl App {
         // Changes from other apps come first. A note with unsaved edits is still marked, so its
         // edits win over a change read at the same moment.
         let mut changed = self.apply_outside_changes();
+        // A wider window has room for the sidebar beside the note.
+        if self.drawer && self.docks() {
+            self.drawer = false;
+            changed = true;
+        }
         // A rename is done when its field loses the focus.
         if self.renaming.as_ref().is_some_and(|e| !e.focused) {
             self.finish_rename();
             changed = true;
+        }
+        // A press on an empty part of the window takes the keys from every field. The note takes
+        // them back, so the next words are not lost.
+        if tx.focused().is_some() {
+            self.search_waits = false;
+        } else if self.note_waits() {
+            self.focus_editor(tx);
         }
         if self.save_at.is_some_and(|due| t >= due) {
             self.flush_notes();
@@ -630,7 +656,7 @@ impl App {
             let had = self.mcp_http.take().is_some() || self.mcp_http_error.is_some();
             self.mcp_http_retry = None;
             if want && port.is_none() {
-                let msg = Some("not running · the port must be a number from 1 to 65535".to_string());
+                let msg = Some("The server does not run. The port must be a number from 1 to 65535.".to_string());
                 let changed = self.mcp_http_error != msg;
                 self.mcp_http_error = msg;
                 return changed;
@@ -672,7 +698,7 @@ impl App {
             Err(e) => {
                 self.mcp_http_retry = Some((port, t + 5.0));
                 tx.wake_after(Duration::from_secs(5));
-                Some(format!("not running · port {port}: {e}"))
+                Some(format!("The server does not run on port {port}: {e}."))
             }
         };
         let changed = self.mcp_http.is_some() || self.mcp_http_error != error;
@@ -805,10 +831,10 @@ impl App {
         self.creating = None;
         self.query = TextEdit::new("");
         self.left_panel = Panel::Files;
+        self.side_for_search = false;
         self.focus = false;
-        self.palette = None;
         self.settings_open = false;
-        self.vault_menu = false;
+        self.close_menus();
         self.renaming = None;
         self.ensure_edit();
         if self.mode == Mode::Source {
@@ -816,7 +842,6 @@ impl App {
                 e.focused = true;
             }
         }
-        self.want_editor_focus = self.mode == Mode::Source;
         self.persist_later();
         self.sync_auto(0.5);
         Ok(())
@@ -860,9 +885,8 @@ impl App {
         self.flush_notes();
         self.store_session();
         self.screen = Screen::Welcome;
-        self.palette = None;
         self.settings_open = false;
-        self.vault_menu = false;
+        self.close_menus();
         self.focus = false;
         self.renaming = None;
         self.persist.last = None;
@@ -972,13 +996,18 @@ impl App {
     }
 
     /// Gives the keys to the note. A locked note takes them in its password field.
+    /// Whether the next keys belong to the note: it is on screen, nothing lies over it, and no
+    /// field asks for words.
+    fn note_waits(&self) -> bool {
+        self.screen == Screen::Vault && self.active.is_some() && !self.note_covered() && self.renaming.is_none() && self.new_folder.is_none() && !self.search_waits
+    }
+
     pub fn focus_editor(&mut self, tx: &mut Tx) {
         let Some(a) = &self.active else { return };
         if self.note_locked(a) {
             tx.focus("unlock-pass", false);
         } else if self.mode == Mode::Source {
             tx.focus("editor", false);
-            self.want_editor_focus = true;
         }
     }
 
@@ -1006,9 +1035,8 @@ impl App {
         self.recent.retain(|x| x != path);
         self.recent.insert(0, path.to_string());
         self.recent.truncate(30);
-        self.palette = None;
         self.renaming = None;
-        self.vault_menu = false;
+        self.close_menus();
         self.prev_head = 0;
         if sel.is_some_and(|s| s.force_source) {
             self.mode = Mode::Source;
@@ -1281,13 +1309,57 @@ impl App {
             return;
         }
         self.focus = !self.focus;
-        self.palette = None;
+        self.close_menus();
         self.focus_editor(tx);
     }
 
+    /// Whether the window has room for the sidebar beside the note.
+    pub fn docks(&self) -> bool {
+        self.view_w.get() >= crate::ui::DOCK_W
+    }
+
+    pub(crate) fn sidebar_shows(&self) -> bool {
+        self.drawer || (self.docks() && self.persist.left_open)
+    }
+
+    /// Whether the note keeps a comfortable width beside the outline.
+    pub fn outline_fits(&self) -> bool {
+        crate::ui::outline_fits(self.view_w.get(), self.docks() && self.persist.left_open)
+    }
+
+    /// Closes the menus, the palette, and the sidebar of a narrow window.
+    pub(crate) fn close_menus(&mut self) {
+        self.palette = None;
+        self.vault_menu = false;
+        self.fmt_menu = false;
+        self.picking = None;
+        self.tree_menu = None;
+        self.drawer = false;
+    }
+
+    /// Shows the sidebar with `panel`: beside the note, or over it in a narrow window.
+    pub(crate) fn show_sidebar(&mut self, panel: Panel) {
+        if self.docks() {
+            if panel == Panel::Search && !self.persist.left_open {
+                self.side_for_search = true;
+            }
+            self.persist.left_open = true;
+        } else {
+            self.drawer = true;
+        }
+        self.left_panel = panel;
+        self.focus = false;
+    }
+
     pub fn toggle_left(&mut self) {
-        self.persist.left_open = !self.persist.left_open;
-        self.persist_later();
+        self.side_for_search = false;
+        if self.docks() {
+            self.persist.left_open = !self.persist.left_open;
+            self.persist_later();
+        } else {
+            self.drawer = !self.drawer;
+            self.left_panel = Panel::Files;
+        }
     }
 
     pub fn toggle_right(&mut self) {
@@ -1297,7 +1369,7 @@ impl App {
 
     pub fn toggle_settings(&mut self, _tx: &mut Tx) {
         self.settings_open = !self.settings_open;
-        self.palette = None;
+        self.close_menus();
     }
 
     /// A toolbar action on the active note's selection, as one undo step.
@@ -1363,36 +1435,43 @@ impl App {
 
     pub fn open_settings(&mut self) {
         self.settings_open = true;
-        self.vault_menu = false;
-        self.palette = None;
+        self.close_menus();
     }
 
     pub fn open_search(&mut self, tx: &mut Tx) {
-        self.persist.left_open = true;
-        self.left_panel = Panel::Search;
-        self.focus = false;
-        self.palette = None;
+        self.close_menus();
+        self.show_sidebar(Panel::Search);
         self.settings_open = false;
         let n = self.query.text.len();
         self.query.set_selection(0, n);
-        // A narrow window has no sidebar. The editor must not take the words meant for the field.
+        // The editor must not take the words meant for the field.
         tx.blur();
         tx.focus("search", false);
+        self.search_waits = true;
     }
 
     pub fn search_tag(&mut self, tag: &str) {
-        self.persist.left_open = true;
-        self.left_panel = Panel::Search;
+        self.close_menus();
+        self.show_sidebar(Panel::Search);
         self.query = TextEdit::new(format!("#{tag}"));
         let n = self.query.text.len();
         self.query.set_selection(n, n);
-        self.focus = false;
-        self.palette = None;
+    }
+
+    /// Leaves the search. The tree comes back, and the note gets the keys.
+    pub fn close_search(&mut self, tx: &mut Tx) {
+        self.left_panel = Panel::Files;
+        self.drawer = false;
+        if std::mem::take(&mut self.side_for_search) {
+            self.persist.left_open = false;
+        }
+        self.focus_editor(tx);
+        self.persist_later();
     }
 
     pub fn open_palette(&mut self, mode: PalMode, tx: &mut Tx) {
+        self.close_menus();
         self.palette = Some(Palette { mode, q: TextEdit::new(""), idx: 0 });
-        self.vault_menu = false;
         self.settings_open = false;
         tx.focus("pal-input", false);
     }
@@ -1404,17 +1483,21 @@ impl App {
 
     /// Whether a sheet, a menu or a dialog lies over the note.
     pub fn note_covered(&self) -> bool {
-        self.palette.is_some() || self.settings_open || self.vault_menu || self.tree_menu.is_some() || self.lock_dialog.is_some()
+        self.palette.is_some() || self.settings_open || self.vault_menu || self.fmt_menu || self.tree_menu.is_some() || self.drawer || self.lock_dialog.is_some()
     }
 
     /// Escape closes the topmost thing, as in the design.
     pub fn escape(&mut self, tx: &mut Tx) -> bool {
         if self.palette.is_some() {
             self.close_palette(tx);
+        } else if self.picking.is_some() {
+            self.picking = None;
         } else if self.settings_open {
             self.settings_open = false;
         } else if self.vault_menu {
             self.vault_menu = false;
+        } else if self.fmt_menu {
+            self.fmt_menu = false;
         } else if self.tree_menu.is_some() {
             self.tree_menu = None;
         } else if self.new_folder.is_some() {
@@ -1425,6 +1508,10 @@ impl App {
             self.creating = None;
         } else if self.focus {
             self.focus = false;
+        } else if self.left_panel == Panel::Search && self.sidebar_shows() {
+            self.close_search(tx);
+        } else if self.drawer {
+            self.drawer = false;
         } else {
             return false;
         }

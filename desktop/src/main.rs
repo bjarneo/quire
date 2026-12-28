@@ -111,7 +111,7 @@ fn main() {
     };
     rune::App::new(spec)
         .font_smoothing(smoothing())
-        .chrome(rune::Chrome { full_size_content: true, traffic_lights: Some((14.0, 17.0)), drag_regions: true })
+        .chrome(rune::Chrome { full_size_content: true, traffic_lights: Some((14.0, 15.0)), drag_regions: true })
         .titlebar(rune::Titlebar::new(42.0))
         .on_close(|s: &mut App, _tx| s.flush_all())
         .run();
@@ -310,7 +310,10 @@ mod dictation_tests {
             rt.frame(1.0 / 60.0);
         };
         rt.update(|s, _| s.dictation.kind = Some(Kind::Omarchy));
-        rt.frame(1.0 / 60.0);
+        // The menu button moves to the right for the new button.
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
         press(&mut rt);
         rt.update(|s, tx| {
             assert_eq!(s.dictation.runs, 1, "Omarchy dictation starts at once");

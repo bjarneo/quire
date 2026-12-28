@@ -1,4 +1,4 @@
-//! The quick switcher and command palette.
+//! The quick switcher and the command palette: a field, and the list of what it finds.
 
 use rune::{Color, El, Key, KeyEvent, ScrollSpec, Span, Tx, col, el, rich, row, text_input};
 
@@ -7,8 +7,13 @@ use super::scroll_bar::scroll_list;
 use super::widgets::{dialog_motion, floating, label};
 use crate::app::{App, PalMode};
 use crate::commands::{self, pal_data};
-use crate::keys::k;
-use crate::theme::{self, mono, sans};
+use crate::theme::{self, sans};
+
+/// The height of the field, and of a line of the list.
+const FIELD: f32 = 48.0;
+const LINE: f32 = 34.0;
+/// The space between the lines and the edges of the palette.
+const EDGE: f32 = 6.0;
 
 pub fn palette(v: V) -> El {
     let p = v.p;
@@ -16,38 +21,23 @@ pub fn palette(v: V) -> El {
     let Some(pal) = &s.palette else { return el() };
     let Some(d) = pal_data(s, v.dark) else { return el() };
     let cmds = d.mode == PalMode::Commands;
-    let head = row()
-        .key("pal-head")
-        .h(53.0)
+    let field = text_input(&pal.q, sans(15.0, 400.0))
+        .key("pal-input")
+        .single_line()
         .w_full()
-        .gap(12.0)
-        .px(18.0)
-        .center_y()
-        .border_sides([0.0, 0.0, 1.0, 0.0], p.line)
-        .border_layout()
-        .child(super::widgets::padded(if cmds { "run" } else { "open" }, mono(11.0, 400.0), p.acc, 7.0, 3.0, 0.0).radius(5.0).fill(p.soft))
-        .child(
-            text_input(&pal.q, sans(15.0, 400.0))
-                .key("pal-input")
-                .single_line()
-                .px(2.0)
-                .py(1.0)
-                .grow(1.0)
-                .min_w(0.0)
-                .color(p.ink)
-                .placeholder(if cmds { "Type a command…" } else { "Find a note by name…" }, p.mute)
-                .caret(p.ink, p.sel)
-                .on_edit(|s: &mut App| s.palette.as_mut().map_or(&mut s.closed_field, |p| &mut p.q))
-                .on_input_change(|s: &mut App, tx| {
-                    if let Some(p) = &mut s.palette {
-                        p.idx = 0;
-                    }
-                    tx.scroll_to_instant("pal-scroll", 0.0, 0.0);
-                })
-                .on_input_key(on_pal_key),
-        );
+        .color(p.ink)
+        .placeholder(if cmds { "Run a command" } else { "Open a note, or type > for commands" }, p.hint)
+        .caret(p.ink, p.sel)
+        .on_edit(|s: &mut App| s.palette.as_mut().map_or(&mut s.closed_field, |p| &mut p.q))
+        .on_input_change(|s: &mut App, tx| {
+            if let Some(p) = &mut s.palette {
+                p.idx = 0;
+            }
+            tx.scroll_to_instant("pal-scroll", 0.0, 0.0);
+        })
+        .on_input_key(on_pal_key);
 
-    let mut list = col().key("pal-items").w_full().padding(6.0);
+    let mut list = col().key("pal-items").w_full().px(EDGE).pb(EDGE);
     for (i, it) in d.items.iter().enumerate() {
         let on = i == d.idx;
         let mut t = String::new();
@@ -56,16 +46,16 @@ pub fn palette(v: V) -> El {
             let a = t.len();
             t.push_str(seg);
             if *hit {
-                spans.push(Span { color: Some(p.acc), weight: Some(600.0), ..Span::new(a, t.len()) });
+                spans.push(Span { weight: Some(700.0), ..Span::new(a, t.len()) });
             }
         }
         let action = it.action.clone();
         list = list.child(
             row()
                 .key(format!("pal-{i}"))
-                .min_h(36.0)
+                .h(LINE)
                 .w_full()
-                .gap(12.0)
+                .gap(16.0)
                 .px(12.0)
                 .center_y()
                 .radius(7.0)
@@ -78,36 +68,19 @@ pub fn palette(v: V) -> El {
                     _ => tx.live_only(),
                 })
                 .on_press_tx(move |s: &mut App, tx| commands::run(s, action.clone(), tx))
-                .child(rich(t, spans).font(sans(14.0, 400.0)).color(p.ink).truncate().grow(1.0).shrink().min_w(0.0))
-                .child(label(it.sub.clone(), mono(11.5, 400.0), p.mute)),
+                .child(rich(t, spans).font(sans(13.0, 400.0)).color(p.ink).truncate().grow(1.0).shrink().min_w(0.0))
+                .child(label(it.sub.clone(), sans(12.0, 400.0), p.hint)),
         );
     }
     if d.items.is_empty() {
-        list = list.child(label("Nothing matches.", sans(13.0, 400.0), p.mute).py(14.0).px(12.0));
+        list = list.child(row().h(LINE).px(12.0).center_y().child(label(if cmds { "No command has this name" } else { "No notes yet" }, sans(13.0, 400.0), p.hint)));
     }
-    // The list leaves room for the input and the key hints in a low window.
-    let top = (v.vh * 0.11).round();
-    let max_h = (v.vh - top - 53.0 - 35.0 - 20.0).clamp(80.0, 392.0);
-    let scroller = scroll_list(v, "pal-scroll", max_h, col().scroll(ScrollSpec { stick_bottom: false }).scroll_edge_fade(22.0).scroll_margin(10.0).child(list));
+    // The list leaves room for the field in a low window.
+    let top = (v.vh * 0.12).round();
+    let max_h = (v.vh - top - FIELD - 20.0).clamp(80.0, EDGE + 11.0 * LINE);
+    let scroller = scroll_list(v, "pal-scroll", max_h, col().scroll(ScrollSpec { stick_bottom: false }).scroll_edge_fade(20.0).scroll_margin(EDGE).child(list));
 
-    let foot_style = mono(11.0, 400.0);
-    let foot = row()
-        .key("pal-foot")
-        .h(35.0)
-        .w_full()
-        .gap(16.0)
-        .px(18.0)
-        .center_y()
-        .border_sides([1.0, 0.0, 0.0, 0.0], p.line)
-        .border_layout()
-        .clip_rounded(0.0)
-        .child(label("↑↓ select", foot_style, p.mute))
-        .child(label(if cmds { "↵ run" } else { "↵ open" }, foot_style, p.mute))
-        .child(label("esc close", foot_style, p.mute))
-        .child(el().grow(1.0))
-        .child(label(if cmds { format!("{} for notes", k(&["Mod", "O"])) } else { "type > for commands".into() }, foot_style, p.mute));
-
-    let panel = floating(p, el(), theme::palette_shadows(p)).key("palette-frame").w_full().max_w(600.0).radius(12.0).transition(dialog_motion()).child(
+    let panel = floating(p, el(), theme::palette_shadows(p)).key("palette-frame").w_full().max_w(560.0).radius(12.0).transition(dialog_motion()).child(
         col()
             .key("palette")
             .w_full()
@@ -116,9 +89,8 @@ pub fn palette(v: V) -> El {
             .role("dialog")
             .label(if cmds { "Commands" } else { "Quick switcher" })
             .modal_tx(true, |s: &mut App, tx| s.close_palette(tx))
-            .child(head)
-            .child(scroller)
-            .child(foot),
+            .child(row().key("pal-head").h(FIELD).w_full().px(EDGE + 12.0).center_y().child(field))
+            .child(scroller),
     );
     col()
         .key("pal-layer")

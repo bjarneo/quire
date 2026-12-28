@@ -8,10 +8,6 @@ use std::sync::{Arc, Mutex};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-fn yes() -> bool {
-    true
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Settings {
@@ -176,9 +172,7 @@ pub struct Persist {
     pub last: Option<PathBuf>,
     pub sessions: BTreeMap<String, Session>,
     pub mode: String,
-    #[serde(default = "yes")]
     pub left_open: bool,
-    #[serde(default = "yes")]
     pub right_open: bool,
     pub settings: Settings,
     /// Set once the sample folder exists, so deleting it does not bring it back.
@@ -208,7 +202,7 @@ impl Default for Persist {
             sessions: BTreeMap::new(),
             mode: "source".into(),
             left_open: true,
-            right_open: true,
+            right_open: false,
             settings: Settings::default(),
             seeded: false,
             updated_from: None,

@@ -35,10 +35,13 @@ pub fn commands(s: &App, dark: bool) -> Vec<Cmd> {
         let label = if s.focus { "Leave focus mode" } else { "Enter focus mode" };
         v.push(cmd(label, &["Mod", "."], |s, tx| s.toggle_focus(tx)));
     }
-    let left = if s.persist.left_open { "Hide sidebar" } else { "Show sidebar" };
+    let left = if s.sidebar_shows() { "Hide sidebar" } else { "Show sidebar" };
     v.push(cmd(left, &["Mod", "\\"], |s, _| s.toggle_left()));
-    let right = if s.persist.right_open { "Hide outline" } else { "Show outline" };
-    v.push(cmd(right, &[], |s, _| s.toggle_right()));
+    // A narrow window has no room for the outline.
+    if has && s.outline_fits() {
+        let right = if s.persist.right_open { "Hide outline" } else { "Show outline" };
+        v.push(cmd(right, &[], |s, _| s.toggle_right()));
+    }
     if dark {
         v.push(cmd("Use light theme", &[], |s, _| s.set_theme("light")));
     } else {
@@ -155,7 +158,7 @@ pub fn pal_data(s: &App, dark: bool) -> Option<PalData> {
         // A typed path names one note. A name alone can be in any folder.
         let exists = s.names.resolve(q).is_some();
         if !q.is_empty() && !exists {
-            items.push(Item { segs: vec![(format!("Create note “{q}”"), false)], sub: "new".into(), action: Action::Create(q.to_string()) });
+            items.push(Item { segs: vec![(format!("Create note “{q}”"), false)], sub: String::new(), action: Action::Create(q.to_string()) });
         }
     } else {
         let cmds = commands(s, dark);

@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 
-use crate::app::{App, Mode, PalMode};
+use crate::app::{App, Mode, PalMode, Sec};
 use crate::folders::MenuOn;
 use crate::store::Session;
 
@@ -124,6 +124,27 @@ impl Win {
         self.key(Key::Enter, PLAIN);
     }
 
+    /// Opens the menu of the note on screen, and starts a rename from it.
+    pub fn rename(&mut self) {
+        self.press("note-menu");
+        self.press("tm-rename");
+        assert_eq!(self.focused().as_deref(), Some("rename"));
+    }
+
+    /// Presses the element keyed `key` with the right button.
+    pub fn secondary(&mut self, key: &str) {
+        let (x, y) = self.rt.find(key).unwrap_or_else(|| panic!("{key} is on screen"));
+        self.rt.pointer_move(x, y);
+        self.rt.secondary_down(x, y);
+        self.rt.secondary_up(x, y);
+        self.frames(20);
+    }
+
+    /// Where the element keyed `key` is: x, y, width and height.
+    pub fn rect(&self, key: &str) -> [f32; 4] {
+        self.rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key) && !e.exiting).unwrap_or_else(|| panic!("{key} is there")).rect
+    }
+
     /// Whether the element keyed `key` shows at least a part of itself.
     pub fn shows(&self, key: &str) -> bool {
         self.rt.elements().iter().any(|e| e.key.as_deref() == Some(key) && !e.exiting && e.visible[2] > 1.0 && e.visible[3] > 1.0)
@@ -231,8 +252,8 @@ fn a_name_typed_from_focus_mode_goes_into_its_field() {
     }
 }
 
-/// A window under 680 points has no sidebar, so it has no search field either. What the user
-/// types after the shortcut must not change the note.
+/// A narrow window has no sidebar beside the note, so the search opens over the note. What the
+/// user types after the shortcut must not change the note.
 #[test]
 fn words_typed_for_the_search_never_go_into_the_note() {
     let mut w = open("narrow-search", (640.0, 700.0), &[("Plan.md", "words")]);
@@ -240,8 +261,12 @@ fn words_typed_for_the_search_never_go_into_the_note() {
     assert_eq!(w.focused().as_deref(), Some("editor"));
     w.key(Key::Command('f'), SHIFT_CMD);
     w.typed("find me");
-    assert_eq!(w.text(), "words");
-    // In a wide window the field takes the words, also when another field was open before.
+    assert!(w.shows("drawer"));
+    assert_eq!((w.act(|s, _| s.query.text.clone()).as_str(), w.text().as_str()), ("find me", "words"));
+    w.key(Key::Escape, PLAIN);
+    assert!(!w.act(|s, _| s.drawer));
+    assert_eq!(w.focused().as_deref(), Some("editor"));
+    // In a wide window the field takes the words too, also when another field was open before.
     w.rt.set_viewport((1000.0, 700.0), 1.0);
     let before: [fn(&mut App, &mut rune::Tx); 3] = [|_, _| {}, |s, tx| s.open_palette(PalMode::Files, tx), |s, tx| s.start_rename(tx)];
     for open_field in before {
@@ -260,12 +285,13 @@ fn words_typed_for_the_search_never_go_into_the_note() {
 type Open = fn(&mut App, &mut rune::Tx);
 
 /// The states where something else than the note takes the keys.
-const OVER_THE_NOTE: [(&str, Open); 8] = [
+const OVER_THE_NOTE: [(&str, Open); 9] = [
     ("settings", |s, _| s.open_settings()),
     ("palette", |s, tx| s.open_palette(PalMode::Files, tx)),
     ("password dialog", |s, tx| s.ask_lock(tx)),
     ("tree menu", |s, _| s.open_tree_menu(MenuOn::Root, 60.0, 300.0)),
     ("folder menu", |s, _| s.vault_menu = true),
+    ("format menu", |s, _| s.fmt_menu = true),
     ("name of the note", |s, tx| s.start_rename(tx)),
     ("name of a folder", |s, tx| s.start_new_folder("", tx)),
     ("search", |s, tx| s.open_search(tx)),
@@ -320,11 +346,11 @@ fn shortcuts_wait_until_the_password_dialog_closes() {
 fn a_shortcut_closes_an_open_menu() {
     let mut w = open("menu-keys", (1000.0, 700.0), &[("Plan.md", "words")]);
     w.act(|s, tx| s.open_file("Plan.md", None, tx));
-    for (name, menu) in &OVER_THE_NOTE[3..5] {
+    for (name, menu) in &OVER_THE_NOTE[3..6] {
         for (c, mods) in [('o', CMD), ('p', CMD), (',', CMD), ('f', SHIFT_CMD), ('e', CMD), ('\\', CMD)] {
             w.act(menu);
             w.key(Key::Command(c), mods);
-            assert!(w.act(|s, _| s.tree_menu.is_none() && !s.vault_menu), "{c} with the {name} open");
+            assert!(w.act(|s, _| s.tree_menu.is_none() && !s.vault_menu && !s.fmt_menu), "{c} with the {name} open");
             w.act(|s, _| {
                 (s.palette, s.settings_open, s.mode, s.persist.left_open) = (None, false, Mode::Source, true);
             });
@@ -385,7 +411,7 @@ fn a_press_beside_the_name_field_renames_the_note() {
     for (on, focus, active) in [("editor", "editor", "Møte.md"), ("file:Other.md", "editor", "Other.md"), ("panel-search", "search", "Møte.md")] {
         let mut w = open("rename-blur", (1000.0, 700.0), &texts);
         w.act(|s, tx| s.open_file("Plan.md", None, tx));
-        w.press("crumb-file");
+        w.rename();
         w.typed("Møte");
         w.press(on);
         assert_eq!(notes(&mut w), (active.into(), vec!["Møte.md".into(), "Other.md".into()]), "a press on {on}");
@@ -400,7 +426,7 @@ fn escape_and_an_empty_name_leave_the_name_as_it_is() {
     let mut w = open("rename-none", (1000.0, 700.0), &[("Plan.md", "words")]);
     w.act(|s, tx| s.open_file("Plan.md", None, tx));
     for (typed, end) in [("Møte", Key::Escape), ("", Key::Enter), ("Plan", Key::Enter), ("  ", Key::Enter)] {
-        w.press("crumb-file");
+        w.rename();
         w.key(Key::Backspace, PLAIN);
         w.typed(typed);
         w.key(end, PLAIN);
@@ -422,7 +448,7 @@ fn a_name_that_cannot_be_used_gives_a_notice() {
         ("Latin", "Sub already has a file named Latin.md."),
         (".hidden", "Quire hides notes that start with a dot. Pick another name."),
     ] {
-        w.press("crumb-file");
+        w.rename();
         w.typed(name);
         w.key(Key::Enter, PLAIN);
         assert_eq!(notes(&mut w), ("Sub/Plan.md".into(), vec!["Sub/Other.md".into(), "Sub/Plan.md".into()]));
@@ -444,7 +470,7 @@ fn a_name_that_cannot_be_used_gives_a_notice() {
 fn the_window_closes_with_the_typed_name() {
     let mut w = open("rename-close", (1000.0, 700.0), &[("Plan.md", "words")]);
     w.act(|s, tx| s.open_file("Plan.md", None, tx));
-    w.press("crumb-file");
+    w.rename();
     w.typed("Møte");
     w.act(|s, _| s.flush_all());
     assert_eq!(std::fs::read_to_string(w.root.join("Møte.md")).unwrap(), "words");
@@ -461,11 +487,11 @@ fn a_press_beside_the_folder_menu_only_closes_it() {
     w.act(|s, _| s.persist.right_open = true);
     w.frames(30);
     for on in ["editor", "file:Other.md", "tab:Other.md", "mode", "fmt-bold", "outline"] {
+        let [x, y, width, height] = w.rect(on);
         w.press("vault-button");
         assert!(w.shows("vault-menu"));
-        let (x, y) = w.rt.find(on).unwrap();
-        // The menu covers the middle of the tree rows, so go to the right end of the sidebar.
-        w.press_at(if on.starts_with("file:") { 243.0 } else { x }, y);
+        // The menu can cover the middle of a tree row, so go to the right end of it.
+        w.press_at(if on.starts_with("file:") { x + width - 3.0 } else { x + width / 2.0 }, y + height / 2.0);
         assert!(w.act(|s, _| !s.vault_menu), "a press on {on} closes the menu");
         let same = w.act(|s, _| s.active.as_deref() == Some("Plan.md") && s.mode == Mode::Source && s.cur_edit().focus == 3);
         assert!(same, "a press on {on} does nothing else");
@@ -516,7 +542,7 @@ fn the_next_note_is_ready_when_a_tab_closes() {
         let mut w = open("next-tab", (1000.0, 700.0), &[("A.md", &long), ("B.md", &long), (c, &long)]);
         w.restart_with_tabs(&["A.md", "B.md", c]);
         w.scroll(-900.0);
-        assert!(!w.shows("crumb-file"), "the note is scrolled");
+        assert!(!w.shows("ln-0"), "the note is scrolled");
         match close {
             "x" => {
                 let (x, y) = w.rt.find("tab:C.md/x").unwrap();
@@ -539,8 +565,7 @@ fn the_next_note_is_ready_when_a_tab_closes() {
                 w.rt.secondary_down(x, y);
                 w.rt.secondary_up(x, y);
                 w.frames(2);
-                // Pin, New note here, Rename, Delete note.
-                let (x, y) = w.rt.find("tm-3").unwrap();
+                let (x, y) = w.rt.find("tm-trash").unwrap();
                 w.rt.pointer_move(x, y);
                 w.rt.pointer_down(x, y);
                 w.rt.pointer_up(x, y);
@@ -556,7 +581,7 @@ fn the_next_note_is_ready_when_a_tab_closes() {
             _ => w.rt.update(|s, _| s.close_tab("C.md")),
         }
         w.frames(1);
-        assert!(w.shows("crumb-file"), "{close}: the next note shows its top in the first frame");
+        assert!(w.shows("ln-0"), "{close}: the next note shows its top in the first frame");
         assert_eq!(notes(&mut w).0, "B.md", "{close}");
         assert_eq!(w.field_text("editor").as_deref(), Some(long.as_str()), "{close}");
         if close != "outside" {
@@ -567,24 +592,20 @@ fn the_next_note_is_ready_when_a_tab_closes() {
         // A tab that is not on screen goes, and the note on screen stays where it is.
         w.scroll(-900.0);
         w.act(|s, _| s.delete_path("A.md"));
-        assert!(!w.shows("crumb-file"), "{close}");
+        assert!(!w.shows("ln-0"), "{close}");
     }
 }
 
-/// A press on the tab of the note on screen gives the keys to the note, and ends a rename.
+/// A press on another tab ends a rename, and the note keeps the typed name.
 #[test]
 fn a_press_on_a_tab_keeps_a_typed_name() {
     let texts = [("Other.md", "other"), ("Plan.md", "words")];
-    for (on, after, tabs) in [
-        ("tab:Plan.md", "Møte.md", vec!["Other.md", "Møte.md"]),
-        ("tab:Plan.md/x", "Other.md", vec!["Other.md"]),
-        ("tab:Other.md/x", "Møte.md", vec!["Møte.md"]),
-    ] {
+    for (on, after, tabs) in [("tab:Other.md", "Other.md", vec!["Other.md", "Møte.md"]), ("tab:Other.md/x", "Møte.md", vec!["Møte.md"])] {
         let mut w = open("tab-rename", (1000.0, 700.0), &texts);
         w.act(|s, tx| s.open_file("Other.md", None, tx));
         w.act(|s, tx| s.open_file("Plan.md", None, tx));
         w.frames(60);
-        w.press("crumb-file");
+        w.rename();
         w.typed("Møte");
         w.press(on);
         assert_eq!(notes(&mut w), (after.into(), vec!["Møte.md".into(), "Other.md".into()]), "a press on {on}");
@@ -596,27 +617,32 @@ fn a_press_on_a_tab_keeps_a_typed_name() {
 /// The sections of the settings share one scroll area. A long section leaves it scrolled.
 #[test]
 fn every_section_of_the_settings_opens_at_its_top() {
-    let mut w = open("sections", (900.0, 460.0), &[("A.md", "a")]);
-    w.act(|s, _| s.settings_open = true);
+    let mut w = open("sections", (900.0, 420.0), &[("A.md", "a")]);
+    w.act(|s, _| {
+        s.settings_mut().mcp.enabled = true;
+        s.settings_open = true;
+        s.set_sec = Sec::Mcp;
+    });
     w.frames(30);
     let scrolled = |w: &Win, title: &str| {
         let y = |key: &str| w.rt.presented(key).unwrap_or_else(|| panic!("{key} is on screen")).0[1];
         y("set-scroll") - y(&format!("set-body-{title}"))
     };
-    assert!(scrolled(&w, "Appearance").abs() < 1.0);
+    let top = scrolled(&w, "MCP");
+    assert!(top.abs() < 8.0, "{top}");
     let (x, y) = w.rt.find("set-scroll").unwrap();
     w.rt.wheel(x, y, -500.0);
     w.frames(60);
-    assert!(scrolled(&w, "Appearance") > 100.0, "the wheel scrolls {}", scrolled(&w, "Appearance"));
-    w.press("nav-Editor");
+    assert!(scrolled(&w, "MCP") > 100.0, "the wheel scrolls {}", scrolled(&w, "MCP"));
+    w.press("nav-Shortcuts");
     w.frames(30);
-    assert!(scrolled(&w, "Editor").abs() < 1.0, "the section Editor starts {} points down", scrolled(&w, "Editor"));
+    assert_eq!(scrolled(&w, "Shortcuts"), top, "the section Shortcuts starts at its top");
 }
 
-/// Escape closes what is open. With nothing open, the note or the search field keeps the keys,
-/// as in the design.
+/// Escape closes what is open. With nothing open the note keeps the keys, and a search that
+/// closes gives them back to the note.
 #[test]
-fn escape_keeps_the_keys_in_the_field() {
+fn escape_closes_the_search_and_keeps_the_keys_in_the_note() {
     let mut w = open("escape", (1000.0, 700.0), &[("Plan.md", "words")]);
     w.act(|s, tx| s.open_file("Plan.md", None, tx));
     w.key(Key::Escape, PLAIN);
@@ -624,9 +650,17 @@ fn escape_keeps_the_keys_in_the_field() {
     assert_eq!(w.text(), "awords");
     w.key(Key::Command('f'), SHIFT_CMD);
     w.typed("wo");
+    assert!(w.shows("search") && !w.shows("vault-button"));
     w.key(Key::Escape, PLAIN);
+    assert!(w.shows("vault-button") && !w.shows("search"), "the folder name is back");
     w.typed("r");
-    assert_eq!(w.act(|s, _| s.query.text.clone()), "wor");
+    assert_eq!((w.act(|s, _| s.query.text.clone()).as_str(), w.text().as_str()), ("wo", "arwords"));
+    // The next search starts with the words of the last one selected.
+    w.key(Key::Command('f'), SHIFT_CMD);
+    w.typed("ar");
+    assert_eq!(w.act(|s, _| s.query.text.clone()), "ar");
+    w.press("search-close");
+    assert_eq!(w.focused().as_deref(), Some("editor"));
 }
 
 /// The note takes the keys again when the field for a new folder closes.
@@ -641,7 +675,8 @@ fn the_note_takes_the_keys_after_a_new_folder() {
         (".hidden", Key::Enter, Some("Quire hides folders that start with a dot. Pick another name.")),
         ("", Key::Enter, None),
     ] {
-        w.press("new-folder-button");
+        w.press("vault-button");
+        w.press("menu-folder");
         w.typed(name);
         w.key(end, PLAIN);
         assert!(!w.shows("new-folder"), "{name}");
@@ -655,10 +690,12 @@ fn the_note_takes_the_keys_after_a_new_folder() {
 #[test]
 fn a_press_beside_the_note_leaves_the_keys_in_the_note() {
     let mut w = open("keep-keys", (1280.0, 800.0), &[("Plan.md", &"words #tag\n".repeat(200)), ("Sub/Deep.md", "x")]);
-    w.act(|s, tx| s.open_file("Plan.md", None, tx));
-    for on in [
-        "toggle-left", "toggle-left", "toggle-right", "toggle-right", "panel-tags", "panel-files", "dir:Sub", "foot-settings", "vault-button", "fmt-lock", "fmt-pin", "fmt-strike", "pins-head",
-    ] {
+    w.act(|s, tx| {
+        s.open_file("Plan.md", None, tx);
+        s.toggle_pin("Plan.md");
+        s.persist.right_open = true;
+    });
+    for on in ["toggle-left", "toggle-left", "dir:Sub", "vault-button", "panel-search", "note-menu", "fmt-more", "fmt-bold", "words", "outline", "pins-head"] {
         w.frames(60);
         w.press(on);
         w.key(Key::Escape, PLAIN);
@@ -666,7 +703,11 @@ fn a_press_beside_the_note_leaves_the_keys_in_the_note() {
         assert_eq!(w.focused().as_deref(), Some("editor"), "a press on {on}");
     }
     // A press on the scroll bar scrolls the note and leaves the keys in it.
-    w.press_at(1280.0 - 236.0 - 5.0, 600.0);
+    // The bar shows one frame after the pointer comes over the note.
+    let (x, y) = (1280.0 - 236.0 - 5.0, 600.0);
+    w.rt.pointer_move(x, y);
+    w.frames(1);
+    w.press_at(x, y);
     w.frames(20);
     assert_eq!(w.focused().as_deref(), Some("editor"), "a press on the scroll bar");
     assert!(w.rt.elements().iter().any(|e| e.key.as_deref() == Some("editor") && e.rect[1] < 0.0), "the press scrolls");
@@ -707,11 +748,13 @@ fn many_tabs_stay_in_reach() {
             in_sight(&mut w, "new-tab");
         }
     }
-    // Few tabs keep their full width, and the button stands right after the last one.
+    // Few tabs show their whole names, the first one over the text, and the button stands right
+    // after the last one.
     w.restart_with_tabs(&tabs[..3]);
     let tab = in_sight(&mut w, "tab:Note 03.md");
-    assert_eq!(tab[2], 190.0);
-    assert_eq!(in_sight(&mut w, "new-tab")[0], tab[0] + 190.0 + 4.0);
+    assert_eq!(in_sight(&mut w, "new-tab")[0], tab[0] + tab[2]);
+    let (first, text) = (in_sight(&mut w, "tab:Note 01.md"), w.rect("ln-0"));
+    assert!((first[0] + 10.0 - text[0]).abs() < 1.0, "the first name starts at {} and the text at {}", first[0] + 10.0, text[0]);
 }
 
 /// Forty notes, with the palette open on them.
@@ -805,7 +848,8 @@ fn a_cancelled_lock_leaves_no_password() {
     let mut w = open("lock-cancel", (1000.0, 700.0), &[("Plan.md", "words")]);
     w.act(|s, tx| s.open_file("Plan.md", None, tx));
     for escape in [true, false] {
-        w.press("fmt-lock");
+        w.press("note-menu");
+        w.press("tm-lock");
         assert_eq!(w.focused().as_deref(), Some("lock-pass"));
         w.typed("tiger lily");
         w.key(Key::Tab, PLAIN);
@@ -846,7 +890,7 @@ fn a_right_click_in_the_tree_opens_the_menu_for_that_place() {
     let names: Vec<String> = (1..=30).map(|i| format!("Note {i:02}.md")).collect();
     let mut many: Vec<(&str, &str)> = names.iter().map(|n| (n.as_str(), "words")).collect();
     many.push(("Sub/Deep.md", "x"));
-    for (size, texts) in [((700.0, 400.0), &many[..]), ((1000.0, 700.0), &many[29..])] {
+    for (size, texts) in [((800.0, 400.0), &many[..]), ((1000.0, 700.0), &many[29..])] {
         let mut w = open("tree-menus", size, texts);
         let empty = (120.0, size.1 - 110.0);
         let last = format!("file:Note {:02}.md", if size.1 < 500.0 { 5 } else { 30 });
@@ -860,7 +904,7 @@ fn a_right_click_in_the_tree_opens_the_menu_for_that_place() {
                 Some(MenuOn::Note(_)) => "note",
                 Some(MenuOn::Folder(_)) => "folder",
                 Some(MenuOn::Root) => "root",
-                None => "none",
+                _ => "none",
             });
             assert_eq!(got, on, "{size:?}");
             let r = w.rt.elements().into_iter().find(|e| e.key.as_deref() == Some("tree-menu")).unwrap().rect;
@@ -944,11 +988,21 @@ fn a_screen_reader_hears_what_a_control_is() {
     w.press("panel-search");
     w.typed("words");
     check(&mut w, "search");
-    w.press("panel-tags");
+    w.act(|s, _| s.query = Default::default());
+    assert!(w.shows("tag-tag"));
     check(&mut w, "tags");
-    w.press("vault-button");
-    check(&mut w, "folder menu");
+    w.press("search-close");
+    for (button, menu) in [("vault-button", "vault-menu"), ("note-menu", "tree-menu"), ("fmt-more", "fmt-menu")] {
+        w.press(button);
+        assert!(w.shows(menu));
+        check(&mut w, menu);
+        w.key(Key::Escape, PLAIN);
+    }
+    w.rt.set_viewport((700.0, 800.0), 1.0);
+    w.press("toggle-left");
+    check(&mut w, "drawer");
     w.key(Key::Escape, PLAIN);
+    w.rt.set_viewport((1280.0, 800.0), 1.0);
     w.key(Key::Command('p'), CMD);
     check(&mut w, "palette");
     w.key(Key::Escape, PLAIN);
@@ -959,6 +1013,9 @@ fn a_screen_reader_hears_what_a_control_is() {
         });
         check(&mut w, name);
     }
+    w.act(|s, _| s.set_sec = Sec::Appearance);
+    w.press("pick-light");
+    check(&mut w, "themes");
 }
 
 /// A file that is not an image does nothing in a note, so a notice says what a note takes.
@@ -989,4 +1046,212 @@ fn a_dropped_file_that_is_not_an_image_gives_a_notice() {
     w.frames(2);
     assert_eq!(w.act(|s, _| s.notice.take()).as_deref(), says);
     assert!(w.text().contains("attachments/blåbær%202.PNG"), "{}", w.text());
+}
+
+/// In a narrow window the sidebar opens over the note, and the note keeps its place. It closes
+/// after a choice, a press beside it and Escape. A wide window keeps its own state.
+#[test]
+fn a_narrow_window_opens_the_sidebar_over_the_note() {
+    let mut w = open("drawer", (700.0, 600.0), &[("Other.md", "other"), ("Plan.md", "words"), ("Sub/Deep.md", "deep")]);
+    w.act(|s, tx| s.open_file("Plan.md", None, tx));
+    let text = w.rect("ln-0");
+    assert!(!w.shows("sidebar") && !w.shows("vault-button"));
+    for close in ["choice", "beside", "escape", "button"] {
+        w.key(Key::Command('\\'), CMD);
+        w.frames(30);
+        assert!(w.shows("drawer") && w.shows("vault-button"), "{close}");
+        assert_eq!(w.rect("ln-0"), text, "the note stays where it is");
+        w.press("dir:Sub");
+        assert!(w.act(|s, _| s.drawer), "a folder opens in the drawer");
+        match close {
+            "choice" => w.press("file:Other.md"),
+            "beside" => w.press_at(600.0, 300.0),
+            "escape" => w.key(Key::Escape, PLAIN),
+            _ => w.press("toggle-left"),
+        }
+        assert!(!w.act(|s, _| s.drawer), "{close}");
+        w.frames(30);
+        let active = w.act(|s, _| s.active.clone()).unwrap();
+        assert_eq!(active, if close == "choice" { "Other.md" } else { "Plan.md" }, "{close}");
+        assert_eq!(w.focused().as_deref(), Some("editor"), "{close}");
+        w.act(|s, tx| s.open_file("Plan.md", None, tx));
+    }
+    w.rt.set_viewport((1000.0, 600.0), 1.0);
+    w.frames(2);
+    assert!(w.shows("sidebar"), "the wide window still has its sidebar");
+}
+
+/// An empty search field lists the tags. A press on a tag searches for it.
+#[test]
+fn the_search_starts_with_the_tags() {
+    let mut w = open("tags", (1000.0, 700.0), &[("Other.md", "#tur på fjellet"), ("Plan.md", "words #tur #sjø")]);
+    w.act(|s, tx| s.open_file("Plan.md", None, tx));
+    w.press("panel-search");
+    assert!(w.shows("tag-tur") && w.shows("tag-sjø"));
+    w.press("tag-tur");
+    assert_eq!(w.act(|s, _| s.query.text.clone()), "#tur");
+    assert!(w.shows("res-1") && !w.shows("tag-sjø"));
+    w.key(Key::Escape, PLAIN);
+    assert!(w.shows("tree") && !w.shows("results"));
+}
+
+/// The names of the lines in the menu that is open, from the top.
+fn menu_lines(w: &mut Win) -> Vec<String> {
+    w.frames(20);
+    let mut lines: Vec<(f32, String)> = w.rt.elements().into_iter().filter(|e| !e.exiting).filter_map(|e| Some((e.rect[1], e.key?.to_string()))).filter(|(_, k)| k.starts_with("tm-")).collect();
+    lines.sort_by(|a, b| a.0.total_cmp(&b.0));
+    lines.into_iter().map(|(_, k)| k).collect()
+}
+
+/// The same menu opens from the button of the note, a tab and a row of the tree. Each one has
+/// what belongs to its place.
+#[test]
+fn a_note_has_one_menu_in_three_places() {
+    let mut w = open("note-menu", (1280.0, 700.0), &[("Plan.md", "words"), ("Sub/Deep.md", "deep")]);
+    w.act(|s, tx| {
+        s.open_file("Sub/Deep.md", None, tx);
+        s.open_file("Plan.md", None, tx);
+    });
+    w.press("note-menu");
+    assert_eq!(menu_lines(&mut w), ["tm-outline", "tm-rename", "tm-pin", "tm-lock", "tm-trash"]);
+    w.press("tm-outline");
+    assert!(w.shows("outline"));
+    w.secondary("tab:Sub/Deep.md");
+    assert_eq!(menu_lines(&mut w), ["tm-rename", "tm-pin", "tm-close", "tm-trash"]);
+    w.press("tm-pin");
+    assert_eq!((w.act(|s, _| s.pinned_notes()), notes(&mut w).0), (vec!["Sub/Deep.md".to_string()], "Plan.md".to_string()));
+    w.secondary(&crate::folders::row_key("file", "Sub/Deep.md"));
+    assert_eq!(menu_lines(&mut w), ["tm-rename", "tm-pin", "tm-new", "tm-root", "tm-trash"]);
+    // Rename opens the note, with its name in the tab ready to change.
+    w.press("tm-rename");
+    w.typed("Dypt");
+    w.key(Key::Enter, PLAIN);
+    assert_eq!(notes(&mut w), ("Sub/Dypt.md".into(), vec!["Plan.md".into(), "Sub/Dypt.md".into()]));
+    // A narrow window has no room for the outline, so its menu does not offer it.
+    w.rt.set_viewport((700.0, 700.0), 1.0);
+    w.frames(2);
+    w.press("note-menu");
+    assert_eq!(menu_lines(&mut w)[0], "tm-rename");
+}
+
+/// The menu under the note has the formats without a button. A choice changes the note, and the
+/// note takes the keys again.
+#[test]
+fn the_format_menu_changes_the_note() {
+    let mut w = open("format-menu", (1000.0, 700.0), &[("Plan.md", "words")]);
+    w.act(|s, tx| s.open_file("Plan.md", None, tx));
+    for (line, want) in [("fmt-strike", "~~words~~"), ("fmt-code", "`words`"), ("fmt-wiki", "[[words]]"), ("fmt-numbers", "1. words"), ("fmt-quote", "> words")] {
+        w.act(|s, _| {
+            s.cur_edit().replace_text("words");
+            s.after_edit();
+        });
+        w.key(Key::Command('a'), CMD);
+        w.press("fmt-more");
+        w.press(line);
+        assert!(w.act(|s, _| !s.fmt_menu), "{line}");
+        assert_eq!(w.text(), want, "{line}");
+        assert_eq!(w.focused().as_deref(), Some("editor"), "{line}");
+    }
+}
+
+/// The arrow keys go through the lines of a menu, and Enter runs the line.
+#[test]
+fn the_arrow_keys_work_in_a_menu() {
+    let mut w = open("menu-arrows", (1280.0, 700.0), &[("Plan.md", "words")]);
+    w.act(|s, tx| s.open_file("Plan.md", None, tx));
+    w.press("note-menu");
+    // The first key marks the first line.
+    for key in [Key::Down, Key::Down, Key::Up, Key::Enter] {
+        w.key(key, PLAIN);
+    }
+    let first = w.act(|s, _| (s.tree_menu.is_none(), s.persist.right_open, s.renaming.is_some()));
+    assert_eq!(first, (true, true, false), "Enter on the first line shows the outline");
+    assert_eq!(w.text(), "words");
+    w.typed("x");
+    assert_eq!(w.text(), "xwords", "the note takes the keys again");
+}
+
+/// A list in the settings opens on its value. The arrow keys and Enter pick another one, and
+/// Escape closes only the list.
+#[test]
+fn a_list_in_the_settings_picks_a_value() {
+    let mut w = open("lists", (1000.0, 700.0), &[("Plan.md", "words"), ("Sub/Deep.md", "deep")]);
+    w.act(|s, _| {
+        s.settings_mut().theme = "light".into();
+        s.open_settings();
+    });
+    w.press("pick-light");
+    assert!(w.shows("pick-menu"));
+    assert_eq!(w.focused().as_deref(), Some("pick-0"), "Paper is on");
+    // The first key marks the value that is on, and the second one goes to the next.
+    w.key(Key::Down, PLAIN);
+    w.key(Key::Down, PLAIN);
+    w.key(Key::Enter, PLAIN);
+    assert_eq!(w.act(|s, _| (s.theme_id(false), s.picking.clone())), ("white".into(), None));
+    w.press("pick-light");
+    w.key(Key::Escape, PLAIN);
+    assert_eq!(w.act(|s, _| (s.settings_open, s.picking.clone())), (true, None));
+    // A press beside the list closes it, and does nothing else.
+    w.press("pick-light");
+    w.press("nav-Editor");
+    assert_eq!(w.act(|s, _| (s.set_sec == Sec::Appearance, s.picking.clone())), (true, None));
+    // A dark theme shows at once, because the mode follows the pick.
+    w.press("pick-dark");
+    w.press("pick-2");
+    assert_eq!(w.act(|s, _| (s.theme_id(true), s.settings().theme.clone())), ("nord".into(), "dark".into()));
+    w.press("nav-Files & links");
+    w.press("pick-new-in");
+    w.press("pick-1");
+    assert_eq!(w.act(|s, _| s.settings().new_folder.clone()), "Sub");
+    w.press("nav-Sync & backup");
+    w.press("pick-provider");
+    w.press("pick-2");
+    assert_eq!(w.act(|s, _| s.settings().sync.provider.clone()), "hetzner");
+    w.press("pick-region");
+    w.press("pick-1");
+    assert!(w.shows("f-ep"));
+    w.press("test");
+    let says = w.act(|s, _| match &s.sync_status {
+        crate::app::SyncStatus::Error { msg, .. } => msg.clone(),
+        _ => String::new(),
+    });
+    assert_eq!(says, "Fill in Bucket, Access key ID and Secret access key.");
+}
+
+/// The welcome screen lists the folders. The cross takes one off the list and leaves it on disk.
+#[test]
+fn a_folder_goes_off_the_list_of_the_welcome_screen() {
+    let mut w = open("forget", (1000.0, 700.0), &[("Plan.md", "words")]);
+    w.act(|s, tx| s.go_welcome(tx));
+    w.frames(30);
+    let listed = w.act(|s, _| s.persist.vaults.len());
+    let i = w.act(|s, _| s.persist.vaults.iter().position(|v| v.name == "notes")).unwrap();
+    w.press(&format!("recent-{i}/forget"));
+    assert_eq!(w.act(|s, _| (s.persist.vaults.len(), s.screen == crate::app::Screen::Welcome)), (listed - 1, true));
+    assert!(w.root.join("Plan.md").exists());
+}
+
+/// A press on an empty part of the window leaves the keys in the note, and the note stays where
+/// it is, also when its caret is out of sight.
+#[test]
+fn a_press_on_an_empty_part_of_the_window_leaves_the_keys_in_the_note() {
+    let long: String = (1..=120).map(|i| format!("line {i}\n\n")).collect();
+    let mut w = open("empty-press", (1000.0, 700.0), &[("Plan.md", &long)]);
+    w.act(|s, tx| s.open_file("Plan.md", None, tx));
+    w.scroll(-1500.0);
+    let top = w.rect("editor")[1];
+    assert!(top < -1000.0, "the caret is out of sight: {top}");
+    let side = w.rect("sidebar");
+    for (what, (x, y)) in [("the count of words", w.rt.find("words").unwrap()), ("the line under the note", (520.0, 690.0)), ("the title bar", (760.0, 20.0)), ("the sidebar", (side[0] + 120.0, side[1] + side[3] - 40.0))] {
+        w.press_at(x, y);
+        w.frames(30);
+        assert_eq!(w.focused().as_deref(), Some("editor"), "a press on {what}");
+        assert_eq!(w.rect("editor")[1], top, "a press on {what} leaves the note in place");
+    }
+    // The search field gives its keys to the note too.
+    w.press("panel-search");
+    assert_eq!(w.focused().as_deref(), Some("search"));
+    w.press_at(760.0, 20.0);
+    w.frames(2);
+    assert_eq!(w.focused().as_deref(), Some("editor"));
 }

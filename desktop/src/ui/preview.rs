@@ -117,8 +117,7 @@ impl Rich {
                     self.link(a, p.acc, format!("url:{}", t.url));
                 }
                 Tok::Tag => {
-                    let size = look.size * 0.72;
-                    self.chip(&s[inner], size, look.mono_w, 0.18 * size, 0.45 * size, Some(p.acc), p.soft);
+                    self.plain(s, inner, Ctx { color: Some(p.acc), ..cx });
                     self.links.push((a..self.text.len(), format!("tag:{}", t.url)));
                 }
             }
@@ -126,7 +125,7 @@ impl Rich {
         self.plain(s, last..r.end, cx);
     }
 
-    /// A run with a padded background, as CSS draws inline code and tags.
+    /// A run with a padded background, as CSS draws inline code.
     fn chip(&mut self, t: &str, size: f32, mono_w: f32, pad_y: f32, pad_x: f32, color: Option<Color>, bg: Color) {
         // The background grows by `pad_y` past its text on every side. So the horizontal padding
         // is two spaces: the inner one has the background, and the outer one is the room that the
@@ -190,12 +189,12 @@ pub fn preview(v: V) -> El {
     };
     let blocks = md::blocks(s.active_text());
     // The space above each block. CSS collapses the margins of two blocks into the larger one.
-    // The first margin is what is left after the breadcrumb's 30 px bottom margin.
-    let mut above: f32 = if v.focus() { 0.0 } else { 30.0 };
+    // The first block starts at the top of the column, as the first line of the source does.
+    let mut above: f32 = 0.0;
     let mut gaps = Vec::with_capacity(blocks.len());
     for (i, b) in blocks.iter().enumerate() {
         let (mt, mb) = margins(&look, b);
-        gaps.push(if i == 0 { (mt - above).max(0.0) } else { mt.max(above) });
+        gaps.push(if i == 0 { 0.0 } else { mt.max(above) });
         above = mb;
     }
     // The address of the palette stands for its colours, because a palette never changes.
@@ -304,11 +303,11 @@ fn block(v: V, look: &Look, names: &md::Names, b: Block) -> El {
             let text_base = look.baseline(em, em * look.lh, look.asc, look.desc);
             // The markers of a level share one column, as wide as its longest number, so the
             // texts line up. A bullet and a task box use the same column.
-            let ns = em * 0.78;
+            let digits = body.features("'tnum' 1");
             let mut columns = std::collections::BTreeMap::<usize, f32>::new();
             for it in &items {
                 let numbered = !it.task && it.marker.starts_with(|c: char| c.is_ascii_digit());
-                let w = if numbered { it.marker.len() as f32 * look.mono_w * ns } else { 0.0 };
+                let w = if numbered { rune::text::content_widths(&it.marker, &[], digits).1.ceil() } else { 0.0 };
                 let column = columns.entry(it.level).or_insert(em);
                 *column = column.max(w);
             }
@@ -343,11 +342,9 @@ fn block(v: V, look: &Look, names: &md::Names, b: Block) -> El {
                     }
                     bx
                 } else if it.marker.as_bytes()[0].is_ascii_digit() {
-                    let nlh = ns * look.lh;
-                    let shift = text_base - look.baseline(ns, nlh, 1.025, 0.275);
-                    row().key("num").w(column).justify_end().mt(shift).child(text(it.marker.clone()).font(TextStyle::new(ns, 400.0).family(look.mono).lh(nlh)).color(p.mute))
+                    row().key("num").w(column).justify_end().child(text(it.marker.clone()).font(digits).color(p.mute))
                 } else {
-                    row().key("bullet").w(column).justify_center().child(text("•").font(body).color(p.acc))
+                    row().key("bullet").w(column).justify_center().child(text("•").font(body).color(p.mute))
                 };
                 let li = row()
                     .key(format!("li-{}", it.line))
@@ -362,7 +359,6 @@ fn block(v: V, look: &Look, names: &md::Names, b: Block) -> El {
             c
         }
         Block::Table { line, align, head, rows } => table(v, look, names, line, &align, &head, &rows),
-        Block::Para { line, text: t } if is_tag_line(&t) => tag_line(v, look, line, &t),
         Block::Para { line, text: t } => {
             let mut r = Rich { join: md::last_space(&t), ..Rich::default() };
             r.inline(&t, Ctx::default(), p, look, names);
@@ -486,47 +482,6 @@ fn picture(v: V, img: &md::Img, look: &Look) -> El {
         _ => el().w_full().h(look.size * 6.0).radius(6.0).fill(p.code).role("img").label(alt),
     }
 }
-
-/// A paragraph of nothing but `#tags`.
-fn is_tag_line(t: &str) -> bool {
-    let words: Vec<&str> = t.split_whitespace().collect();
-    !words.is_empty() && words.iter().all(|w| md::inline_tokens(w).first().is_some_and(|t| t.kind == Tok::Tag && t.range == (0..w.len())))
-}
-
-/// Tags drawn as chips with CSS's exact padding, on the paragraph's baseline.
-fn tag_line(v: V, look: &Look, line: usize, t: &str) -> El {
-    let p = v.p;
-    let em = look.size;
-    let lh = em * look.lh;
-    let (a, d) = (theme::px(look.asc * em), theme::px(look.desc * em));
-    let base = (lh - a - d) / 2.0 + a;
-    let size = em * 0.72;
-    let (ma, md_) = theme::metrics(look.mono);
-    let (ca, cd) = (theme::px(ma * size), theme::px(md_ * size));
-    let pad_y = 0.18 * size;
-    let space = em * 0.25;
-    let mut r = row().key(format!("pv-{line}")).w_full().h(lh).flex_wrap().gap(space).items_start();
-    for (i, w) in t.split_whitespace().enumerate() {
-        let tag = w[1..].to_string();
-        r = r.child(
-            row()
-                .key(format!("tag-{i}"))
-                .mt(base - ca - pad_y)
-                .py(pad_y)
-                .px(0.45 * size)
-                .radius(4.0)
-                .fill(p.soft)
-                .cursor(rune::Cursor::Pointer)
-                .role("link")
-                .label(w.to_string())
-                .on_press(move |s: &mut App| s.search_tag(&tag))
-                .child(text(w).font(TextStyle::new(size, 400.0).family(look.mono).lh(ca + cd)).color(p.acc)),
-        );
-    }
-    r
-}
-
-
 
 #[cfg(test)]
 mod tests {
