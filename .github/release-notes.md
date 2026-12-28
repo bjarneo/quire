@@ -1,4 +1,4 @@
-Quire 0.5.10 keeps your words when a save fails, makes sync safer, and has a calmer look.
+Quire 0.5.10 has a new look on the desktop, keeps your words when a save fails, and makes sync safer.
 
 ## Download
 
@@ -12,6 +12,26 @@ Quire 0.5.10 keeps your words when a save fails, makes sync safer, and has a cal
 The Linux build needs Wayland or X11 with Vulkan. The macOS and Windows builds come from CI and are not tested on those systems yet. If they do not start, open an issue.
 
 With 0.5.4 or later, select **Update** at the top right to install this version.
+
+## New desktop look
+
+The desktop app has a new interface with fewer parts. Each function is still there, and the shortcuts are the same. Your notes, settings and sync do not change.
+
+- **One surface.** The window has one colour, without lines between its parts. The names of the open notes stand over the text.
+- **One line under the note.** It has the format buttons and the number of words. It replaces the floating toolbar and the status bar.
+- **One menu for a note.** To open it, select `⋯` at the top right, or right-click a tab or a note in the tree.
+- **Search in the sidebar.** The search takes the place of the file tree. While the field is empty, the sidebar lists your tags.
+- **Settings.** Each setting is one line, with its name at the left and its control at the right.
+- **Small windows.** In a window narrower than 800 points, the sidebar opens over the note.
+
+| To do this | Do this now |
+| --- | --- |
+| Pin, lock, rename or delete the open note | Select `⋯` at the top right. |
+| Add strikethrough, a numbered list, a quote, code or a note link | Select `⋯` next to the format buttons. |
+| Make a folder, switch to another folder or open the settings | Select the folder name at the top left. |
+| See the tags | Select the search button, or press `Ctrl+Shift+F`. |
+| See the headings and the notes that link to the open note | Select `⋯` at the top right, then **Show outline**. |
+| See the line, the column, the reading time and the last sync | Point at the number of words under the note. |
 
 ## Fixed
 
@@ -27,12 +47,12 @@ With 0.5.4 or later, select **Update** at the top right to install this version.
 - **MCP server.** Locked notes, hidden folders and linked folders stay away from AI apps. Changes that come at the same time are all kept.
 - **Speed.** Quire does less work for each key press in a long note, and for the preview, the tags and the search.
 
-## New look
+## Easier to read
 
-- Menus, dialogs, the palette, the toolbar and the notices share one style.
-- Small text is easier to read in every theme.
-- On the desktop, the note and the lists have a thin scroll bar, and the text fades out before it reaches the toolbar.
+- Small text has more contrast in every theme, on the desktop and on Android.
 - Code blocks have round corners.
+- On the desktop, the note and the lists have a thin scroll bar.
+- On Android, the menus, the dialogs, the toolbar and the notices share one style. The layout is the same as before.
 
 ## Notes
 
