@@ -56,9 +56,9 @@
       <a href="#download">Download</a>
     </nav>
     <div class="seg seg--small theme-switch" role="group" aria-label="Colour theme">
-      <button type="button" data-theme-choice="system" aria-pressed="true">system</button>
-      <button type="button" data-theme-choice="light" aria-pressed="false">light</button>
-      <button type="button" data-theme-choice="dark" aria-pressed="false">dark</button>
+      <button type="button" data-theme-choice="system" aria-pressed="true">System</button>
+      <button type="button" data-theme-choice="light" aria-pressed="false">Light</button>
+      <button type="button" data-theme-choice="dark" aria-pressed="false">Dark</button>
     </div>
   </div>
 </header>
@@ -91,7 +91,7 @@
         <div class="shot shot--hero">
           <picture data-themed>
             <source media="(prefers-color-scheme: dark)" srcset="assets/editor-dark.png">
-            <img src="assets/editor-light.png" width="1280" height="800" fetchpriority="high" alt="The Quire desktop app with a note open in source mode. The file tree is on the left. The highlighted Markdown text and the formatting toolbar are in the middle. The outline and backlinks are on the right.">
+            <img src="assets/editor-light.png" width="1280" height="800" fetchpriority="high" alt="The Quire desktop app with a note open in source mode. The file tree is on the left. The names of the open notes are at the top. The format buttons and the number of words are under the note.">
           </picture>
         </div>
       </div>
@@ -103,11 +103,11 @@
       <div class="head">
         <h2 id="watch-title"><span class="md" aria-hidden="true">##</span>See it work</h2>
         <div class="prose">
-          <p>This recording shows 38 seconds of the desktop app. You see a new note with a link and a tag, bold text and a list from the toolbar, and an image in the preview. Then come the quick switcher, focus mode, a dark theme, the sync settings and a locked note.</p>
+          <p>This recording shows the desktop app in 46 seconds. It starts with a new note that gets a link, a tag, a list and an image. Then it shows the preview, the tags, the outline, the quick switcher, focus mode, a dark theme, the sync settings and a locked note.</p>
         </div>
       </div>
       <div class="shot shot--video">
-        <video data-promo src="assets/quire.mp4" poster="assets/quire-poster.png" width="1280" height="800" muted loop playsinline controls preload="metadata" aria-label="A 38 second recording of the Quire desktop app."></video>
+        <video data-promo src="assets/quire.mp4" poster="assets/quire-poster.webp" width="1280" height="800" muted loop playsinline controls preload="metadata" aria-label="A 46 second recording of the Quire desktop app."></video>
       </div>
     </div>
   </section>
@@ -147,9 +147,10 @@
         <div class="prose">
           <p>Source mode shows your Markdown with live highlighting in a monospaced font. The syntax stays in view, so the screen always matches the file.</p>
           <p>Preview renders the note like a page, in a serif or a sans typeface. Press <kbd>Ctrl+E</kbd> to switch between the two.</p>
-          <p>A floating toolbar at the bottom of the note stays in view while you scroll. It adds bold, italics, headings, links, lists, tasks, quotes, code and images. <kbd>Ctrl+B</kbd>, <kbd>Ctrl+I</kbd> and <kbd>Ctrl+K</kbd> make bold text, italic text and a link. The lock button at the end of the toolbar locks a note with its own password.</p>
+          <p>The buttons under the note make bold text, italic text, headings, lists, tasks, links and images. The <b>⋯</b> button next to them has the other formats. <kbd>Ctrl+B</kbd>, <kbd>Ctrl+I</kbd> and <kbd>Ctrl+K</kbd> make bold text, italic text and a link.</p>
           <p>The microphone button starts the dictation of your system, and the words go in at the caret. It uses macOS dictation, <code>omarchy-dictation</code> on Omarchy and the voice input of Android. Other systems show no button.</p>
           <p>Images show in the preview. Drag an image onto a note, paste one, or pick one with the image button. Quire copies it into the <code>attachments</code> folder and links it.</p>
+          <p>To lock a note with its own password, open the <b>⋯</b> menu at the top right and select <b>Lock with a password…</b>. Quire encrypts the note and shows no text until you enter the password.</p>
           <ul class="ticks">
             <li>Task lists have checkboxes that you can tick in preview.</li>
             <li>Lists continue when you press <kbd>Enter</kbd>, and numbered lists stay in order.</li>
@@ -160,9 +161,9 @@
       <figure class="figure" data-switch>
         <div class="figure-bar">
           <div class="seg" role="group" aria-label="Screenshot of the editor">
-            <button type="button" data-view="source" aria-pressed="false">source</button>
-            <button type="button" data-view="preview" aria-pressed="true">preview</button>
-            <button type="button" data-view="image" aria-pressed="false">image</button>
+            <button type="button" data-view="source" aria-pressed="false">Source</button>
+            <button type="button" data-view="preview" aria-pressed="true">Preview</button>
+            <button type="button" data-view="image" aria-pressed="false">Image</button>
           </div>
         </div>
         <div class="shot stack">
@@ -172,7 +173,7 @@
           </picture>
           <picture data-themed data-panel="source" class="zoom is-off" style="--z-sm: 1.6; --at-sm: 52% 13%">
             <source media="(prefers-color-scheme: dark)" srcset="assets/editor-dark.png">
-            <img src="assets/editor-light.png" width="1280" height="800" loading="lazy" decoding="async" alt="The same note in source mode. Heading marks, bold markers and list numbers show in colour next to the text.">
+            <img src="assets/editor-light.png" width="1280" height="800" loading="lazy" decoding="async" alt="The same note in source mode, in a monospaced font. The heading marks and the bold markers show in a lighter colour than the text.">
           </picture>
           <img data-panel="image" class="zoom is-off" style="--z-sm: 1.6; --at-sm: 52% 13%" src="assets/preview-image.png" width="1280" height="800" loading="lazy" decoding="async" alt="The Garden plan note in preview. A drawing of the three spring beds shows under the Spring beds heading, above the list of beds.">
         </div>
@@ -187,23 +188,25 @@
         <h2 id="links-title"><span class="md" aria-hidden="true">##</span>Links, tags and backlinks</h2>
         <div class="prose">
           <p>Put a note name in double square brackets to link to it, as in <span class="wl"><span class="wl-b">[[</span>Reading list<span class="wl-b">]]</span></span>. <kbd>Ctrl</kbd>-click a link to follow it. If the note does not exist yet, Quire creates it.</p>
-          <p>Add <span class="tag">#tags</span> anywhere in a note. The tags panel lists each tag with a count. Full-text search looks through every note in the folder.</p>
-          <p>The <span class="label">outline</span> shows the headings of the open note. Under it, <span class="label">linked from</span> lists the notes that link to this one.</p>
+          <p>Add <span class="tag">#tags</span> anywhere in a note. Press <kbd>Ctrl+Shift+F</kbd> to search every note in the folder. While the search field is empty, it lists each tag with a count. Select a tag to find its notes.</p>
+          <p>The outline shows the headings of the open note. Under it, <b>Linked from</b> lists the notes that link to this one. To open it, select <b>Show outline</b> in the <b>⋯</b> menu at the top right.</p>
           <p>When you rename a note, Quire rewrites the links to it in your other notes.</p>
         </div>
       </div>
       <figure class="figure" data-switch>
         <div class="figure-bar">
-          <div class="seg" role="group" aria-label="Screenshot of the sidebar">
-            <button type="button" data-view="tags" aria-pressed="true">tags</button>
-            <button type="button" data-view="search" aria-pressed="false">search</button>
+          <div class="seg" role="group" aria-label="Screenshot of the search and the outline">
+            <button type="button" data-view="outline" aria-pressed="true">Outline</button>
+            <button type="button" data-view="tags" aria-pressed="false">Tags</button>
+            <button type="button" data-view="search" aria-pressed="false">Search</button>
           </div>
         </div>
         <div class="shot stack">
-          <img data-panel="tags" class="zoom" style="--z-sm: 1.8; --at-sm: 0% 0%" src="assets/tags.png" width="1280" height="800" loading="lazy" decoding="async" alt="The tags panel in the sidebar lists each tag with a count. The outline and the linked from list are on the right.">
+          <img data-panel="outline" class="zoom" style="--z-sm: 1.8; --at-sm: 100% 0%" src="assets/outline.png" width="1280" height="800" loading="lazy" decoding="async" alt="The outline on the right lists the headings of the open note. Under it, Linked from lists three notes that link to this one.">
+          <img data-panel="tags" class="zoom is-off" style="--z-sm: 1.8; --at-sm: 0% 0%" src="assets/tags.png" width="1280" height="800" loading="lazy" decoding="async" alt="The search is open on the left and its field is empty. It lists each tag with a count.">
           <img data-panel="search" class="zoom is-off" style="--z-sm: 1.8; --at-sm: 0% 0%" src="assets/search.png" width="1280" height="800" loading="lazy" decoding="async" alt="Search results for the word sync. Each note shows its matches in context, with the match highlighted.">
         </div>
-        <figcaption>The sidebar has three panels: files, search and tags.</figcaption>
+        <figcaption>The outline opens on the right. The search takes the place of the file tree on the left.</figcaption>
       </figure>
     </div>
   </section>
@@ -216,18 +219,19 @@
           <p>Press <kbd>Ctrl+O</kbd> and type letters of a note name. Fuzzy matching finds <q>On slow software</q> when you type <q>sl</q>.</p>
           <p>Press <kbd>Ctrl+P</kbd> to open the command palette. It uses the same fuzzy matching and shows the shortcut next to each command that has one.</p>
           <p>Notes open in tabs. The file tree on the left shows the folder as it is on disk.</p>
-          <p>Make folders in the file tree and drag notes into them. To create a note in a folder, use the + on the row of that folder. You can also type <code>Folder/Name</code> in the quick switcher. To keep a note at the top of the tree, right-click it and select <b>Pin</b>. Pins sync with the notes.</p>
+          <p>To make a folder, select the folder name at the top left, then <b>New folder</b>. Drag notes into it. To create a note in a folder, use the <b>+</b> on the row of that folder, or type <code>Folder/Name</code> in the quick switcher.</p>
+          <p>To keep a note at the top of the tree, right-click it and select <b>Pin</b>. Pins sync with the notes.</p>
         </div>
       </div>
       <figure class="figure" data-switch>
         <div class="figure-bar">
           <div class="seg" role="group" aria-label="Screenshot of the switcher">
-            <button type="button" data-view="switcher" aria-pressed="true">switcher</button>
-            <button type="button" data-view="commands" aria-pressed="false">commands</button>
+            <button type="button" data-view="switcher" aria-pressed="true">Switcher</button>
+            <button type="button" data-view="commands" aria-pressed="false">Commands</button>
           </div>
         </div>
         <div class="shot stack">
-          <img data-panel="switcher" class="zoom" style="--z-sm: 2; --at-sm: 50% 15%" src="assets/quick-switcher.png" width="1280" height="800" loading="lazy" decoding="async" alt="The quick switcher with the query sl. It lists the notes that match, with the matched letters highlighted.">
+          <img data-panel="switcher" class="zoom" style="--z-sm: 2; --at-sm: 50% 15%" src="assets/quick-switcher.png" width="1280" height="800" loading="lazy" decoding="async" alt="The quick switcher with the query sl. It lists the notes that match, with the matched letters in bold.">
           <img data-panel="commands" class="zoom is-off" style="--z-sm: 1.6; --at-sm: 50% 27%" src="assets/command-palette.png" width="1280" height="800" loading="lazy" decoding="async" alt="The command palette lists commands such as New note, Show preview and Enter focus mode, each with its shortcut.">
         </div>
         <figcaption><kbd>Ctrl+O</kbd> opens a note. <kbd>Ctrl+P</kbd> runs a command.</figcaption>
@@ -243,7 +247,7 @@
         <p>Typewriter scrolling keeps the line you type near the middle of the screen. Press <kbd>Ctrl+.</kbd> again to leave focus mode.</p>
       </div>
       <figure class="focus-figure">
-        <img src="assets/focus-mode.png" width="1280" height="800" loading="lazy" decoding="async" alt="Focus mode. Only the text of the note shows. The current line is at full strength and the other paragraphs are dimmed.">
+        <img src="assets/focus-mode.png" width="1280" height="800" loading="lazy" decoding="async" alt="Focus mode. Only the text of the note shows. The paragraph with the caret is at full strength and the other paragraphs are dimmed.">
       </figure>
     </div>
   </section>
@@ -273,8 +277,8 @@
         </ul>
       </div>
       <figure class="figure">
-        <div class="shot">
-          <img class="zoom" style="--z: 1.55; --at: 50% 39%; --z-sm: 2; --at-sm: 62.5% 40%" src="assets/settings-appearance.png" width="1280" height="800" loading="lazy" decoding="async" alt="Appearance settings. The mode switch shows Light, Dark and Match system. Below it, cards show the six light themes with Paper selected, and the first dark themes.">
+        <div class="shot shot--window">
+          <img src="assets/settings-appearance.png" width="720" height="576" loading="lazy" decoding="async" alt="Appearance settings with the mode, the two themes, the accent colour and the preview font. The list of the eight dark themes is open.">
         </div>
         <figcaption>Appearance settings. Open them with <kbd>Ctrl+,</kbd>.</figcaption>
       </figure>
@@ -329,15 +333,15 @@
   }
 }</code></pre>
           </div>
-          <p class="tools"><span class="label">read</span> <code>list_notes</code> <code>read_note</code> <code>search_notes</code> <code>get_backlinks</code></p>
-          <p class="tools"><span class="label">write</span> <code>create_note</code> <code>update_note</code> <code>rename_note</code> <code>delete_note</code></p>
+          <p class="tools"><span class="label">Read</span> <code>list_notes</code> <code>read_note</code> <code>search_notes</code> <code>get_backlinks</code></p>
+          <p class="tools"><span class="label">Write</span> <code>create_note</code> <code>update_note</code> <code>rename_note</code> <code>delete_note</code></p>
           <p class="visually-hidden" role="status" data-copy-status></p>
         </div>
         <figure class="figure">
-          <div class="shot">
-            <img class="zoom" style="--z: 1.55; --at: 50% 39%; --z-sm: 2; --at-sm: 62.5% 40%" src="assets/settings-mcp.png" width="1280" height="800" loading="lazy" decoding="async" alt="MCP settings with the server switched on, the stdio transport, read-only access and a checkbox for each tool.">
+          <div class="shot shot--window">
+            <img src="assets/settings-mcp.png" width="720" height="576" loading="lazy" decoding="async" alt="MCP settings with Read &amp; write access and a checkbox for each of the eight tools. The tools that rename and delete notes are off. Under them is the list of folders that apps see.">
           </div>
-          <figcaption>MCP settings: the server switch, transport, access and tools.</figcaption>
+          <figcaption>MCP settings: the access, the tools and the folders that apps see.</figcaption>
         </figure>
       </div>
     </div>
@@ -349,16 +353,16 @@
         <h2 id="sync-title"><span class="md" aria-hidden="true">##</span>Sync to storage you control</h2>
         <div class="prose">
           <p>Your notes stay on your device first. Quire can keep a copy in object storage that you control.</p>
-          <p>Turn on Encrypt before upload, and Quire encrypts each note with <span class="nowrap">AES-256-GCM</span> before upload. The key comes from a passphrase. The storage provider sees no note names and no note text.</p>
+          <p>Turn on <b>Encrypt before upload</b>, and Quire encrypts each note with <span class="nowrap">AES-256-GCM</span> before upload. The key comes from a passphrase. The storage provider sees no note names and no note text.</p>
           <p>Sync works the same in the desktop app and the Android app, so a note you write on your laptop opens on your phone.</p>
         </div>
       </div>
       <div class="sync-grid">
         <dl class="facts">
           <div>
-            <dt>storage</dt>
+            <dt>Storage</dt>
             <dd>
-              <ul class="chips" aria-label="Storage backends">
+              <ul class="chips" aria-label="Storage providers">
                 <li>Amazon S3</li>
                 <li>Hetzner</li>
                 <li>Azure Blob Storage</li>
@@ -374,30 +378,30 @@
             </dd>
           </div>
           <div>
-            <dt>when</dt>
+            <dt>When</dt>
             <dd><p>On save, every 5 minutes, or manually.</p></dd>
           </div>
           <div>
-            <dt>conflicts</dt>
+            <dt>Conflicts</dt>
             <dd><p>If two devices change the same note, Quire keeps both versions. The second version is a copy named <code>&lt;name&gt; (conflict &lt;device&gt;).md</code>.</p></dd>
           </div>
           <div>
-            <dt>format</dt>
+            <dt>Format</dt>
             <dd><p>The format is open and documented in <a href="https://github.com/bjarneo/quire/blob/main/SYNC.md">SYNC.md</a>. The desktop app and the Android app use the same format.</p></dd>
           </div>
         </dl>
         <figure class="figure" data-switch>
           <div class="figure-bar">
             <div class="seg" role="group" aria-label="Screenshot of the sync settings">
-              <button type="button" data-view="backend" aria-pressed="true">backend</button>
-              <button type="button" data-view="options" aria-pressed="false">options</button>
+              <button type="button" data-view="storage" aria-pressed="true">Storage</button>
+              <button type="button" data-view="options" aria-pressed="false">Options</button>
             </div>
           </div>
-          <div class="shot stack">
-            <img data-panel="backend" class="zoom" style="--z: 1.55; --at: 50% 39%; --z-sm: 2; --at-sm: 62.5% 40%" src="assets/settings-sync.png" width="1280" height="800" loading="lazy" decoding="async" alt="Sync settings with a grid of storage backends. Hetzner is selected. The region, bucket and remote folder fields for Hetzner are below the grid.">
-            <img data-panel="options" class="zoom is-off" style="--z: 1.55; --at: 50% 39%; --z-sm: 2; --at-sm: 62.5% 57.5%" src="assets/settings-sync-2.png" width="1280" height="800" loading="lazy" decoding="async" alt="The lower part of the sync settings. It shows the access keys, the endpoint, the When to sync choice and Encrypt before upload with a passphrase. Below them are the Test connection and Sync now buttons. The status is Connected. Last synced 2m ago.">
+          <div class="shot shot--window stack">
+            <img data-panel="storage" src="assets/settings-sync.png" width="720" height="576" loading="lazy" decoding="async" alt="Sync settings with the open list of storage providers. This computer only is selected. Amazon S3, Hetzner Object Storage, Azure Blob Storage and others are below it.">
+            <img data-panel="options" class="is-off" src="assets/settings-sync-2.png" width="720" height="576" loading="lazy" decoding="async" alt="Sync settings for Hetzner Object Storage with the bucket, the access keys, the When to sync choice and Encrypt before upload with a passphrase. The status is Connected. Last synced 2m ago.">
           </div>
-          <figcaption>Sync settings. Open settings with <kbd>Ctrl+,</kbd> and select Sync &amp; backup.</figcaption>
+          <figcaption>Sync settings. Open settings with <kbd>Ctrl+,</kbd> and select <b>Sync &amp; backup</b>.</figcaption>
         </figure>
       </div>
     </div>
@@ -440,12 +444,12 @@
       <div class="head">
         <h2 id="android-title"><span class="md" aria-hidden="true">##</span>On your phone</h2>
         <div class="prose">
-          <p>The Android app is a phone version of the same editor, from the same design.</p>
+          <p>The Android app is the same editor with one pane. The names of the open notes are at the top, and a drawer holds the files. The format buttons are above the keyboard.</p>
         </div>
       </div>
       <div class="phones">
         <figure class="phone">
-          <img src="assets/phone-editor.png" width="1080" height="2400" loading="lazy" decoding="async" alt="Quire on an Android phone with a note in source mode and the Markdown toolbar above the keyboard.">
+          <img src="assets/phone-editor.png" width="1080" height="2400" loading="lazy" decoding="async" alt="Quire on an Android phone with a note in source mode. The format buttons are above the keyboard.">
           <figcaption>Source</figcaption>
         </figure>
         <figure class="phone">
@@ -453,8 +457,8 @@
           <figcaption>Preview</figcaption>
         </figure>
         <figure class="phone">
-          <img src="assets/phone-switcher.png" width="1080" height="2400" loading="lazy" decoding="async" alt="The quick switcher of Quire on an Android phone, with the notes that match the search ea.">
-          <figcaption>Quick switcher</figcaption>
+          <img src="assets/phone-files.png" width="1080" height="2400" loading="lazy" decoding="async" alt="The drawer of Quire on an Android phone. It shows the folder name, the search button and the file tree.">
+          <figcaption>Files</figcaption>
         </figure>
       </div>
     </div>
@@ -486,7 +490,7 @@
         <div class="first-steps">
           <figure class="figure">
             <div class="shot">
-              <img class="zoom" style="--z: 1.7; --at: 50% 46%; --z-sm: 2.2; --at-sm: 50% 42%" src="assets/welcome.png" width="1280" height="800" loading="lazy" decoding="async" alt="The welcome screen of Quire, with the choices Create a new folder and Open a folder.">
+              <img class="zoom" style="--z: 1.7; --at: 50% 46%; --z-sm: 2.2; --at-sm: 50% 42%" src="assets/welcome.png" width="1280" height="800" loading="lazy" decoding="async" alt="The welcome screen of Quire, with the folder Field Notes and the buttons Open a folder and New folder.">
             </div>
           </figure>
           <ol class="steps">

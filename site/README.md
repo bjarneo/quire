@@ -13,7 +13,7 @@ This folder is the promotional site for Quire. It is plain HTML, CSS and JavaScr
 | `favicon-32.png` | A 32 x 32 PNG of `icon-paper.svg`, for browsers without SVG icons. |
 | `apple-touch-icon.png` | A 180 x 180 PNG of `icon-paper.svg` on white, for the iOS home screen. |
 | `fonts/` | WOFF2 fonts and their SIL Open Font License files. |
-| `assets/` | Screenshots and the social image. |
+| `assets/` | Screenshots, the video and the social image. |
 | `.nojekyll` | Stops Jekyll from processing the files on a branch deploy. |
 
 ## Preview locally
@@ -68,7 +68,7 @@ The workflow runs when files in `site/` or the workflow file change on `main`. I
 
 ## Screenshots
 
-The desktop screenshots are headless renders of the app with its sample notes, at 2x and resized to 1280 x 800. To replace one, save the new image over the file with the same name.
+The desktop screenshots are headless renders of the app with its sample notes. The window is 1280 x 800 points, and the files are at 2x, so they stay sharp on a dense screen. To replace one, save the new image over the file with the same name.
 
 This example makes `preview-light.png` again. Run it from the repository root. The empty home folder keeps your own settings out of the picture.
 
@@ -77,47 +77,54 @@ This example makes `preview-light.png` again. Run it from the repository root. T
 H=$(mktemp -d)
 HOME="$H" XDG_CONFIG_HOME="$H/.config" XDG_DATA_HOME="$H/.local/share" \
   desktop/target/release/quire --snap "$H/shot.png" --size 1280x800 --scale 2 --scene preview
-magick "$H/shot.png" -filter Lanczos -resize 1280x800 -strip site/assets/preview-light.png
+magick "$H/shot.png" -strip site/assets/preview-light.png
 rm -r "$H"
 ```
 
 [`desktop/README.md`](../desktop/README.md) lists the other scenes and tells how to play input events before a render.
 
-Keep the desktop screenshots at 1280 x 800. If you use another size, keep the 16:10 ratio, or change the `width` and `height` attributes of that image in `index.html`.
+Keep the desktop screenshots at 2560 x 1600. If you use another size, keep the 16:10 ratio, or change the `width` and `height` attributes of that image in `index.html`.
+
+The 4 settings screenshots show only the settings window. This command cuts it out of a full screenshot, `shot.png`:
+
+```sh
+magick shot.png -crop 1440x1152+560+224 +repage -strip site/assets/settings-mcp.png
+```
 
 | File | What it shows |
 | --- | --- |
-| `assets/editor-light.png` | The main window in the light theme, with a note open in source mode. The formatting toolbar shows. The file tree is on the left. The outline and the "linked from" list are on the right. The hero and the "source" view of the editing section use it. |
+| `assets/editor-light.png` | The main window in the light theme, with a note open in source mode. The file tree is on the left. The format buttons and the number of words are under the note. The hero and the "Source" view of the editing section use it. |
 | `assets/editor-dark.png` | The same view in the dark theme. |
 | `assets/preview-light.png` | The same note in preview mode, light theme. |
 | `assets/preview-dark.png` | The same note in preview mode, dark theme. |
-| `assets/preview-image.png` | The sample note Garden plan in preview, with a drawing of the three spring beds in `attachments/garden-beds.png`. The "image" view of the editing section uses it. |
-| `assets/tags.png` | The tags panel in the sidebar, with the outline and "linked from" on the right. Light theme. |
-| `assets/search.png` | The search panel with a query and its results. Light theme. |
+| `assets/preview-image.png` | The sample note Garden plan in preview, with a drawing of the three spring beds in `attachments/garden-beds.png`. The "Image" view of the editing section uses it. |
+| `assets/outline.png` | The main window with the outline and "Linked from" on the right. Light theme. |
+| `assets/tags.png` | The search with an empty field. It lists each tag with a count. Light theme. |
+| `assets/search.png` | The search with a query and its results. Light theme. |
 | `assets/quick-switcher.png` | The quick switcher open on `Ctrl+O`, with a short query and fuzzy matches. Light theme. |
 | `assets/command-palette.png` | The command palette open on `Ctrl+P`. Light theme. |
-| `assets/focus-mode.png` | Focus mode in the light theme. The page fades the edges of this image into the paper colour `#f8f5ef`, so keep the light theme. The page crops part of the empty space above the text. |
-| `assets/settings-appearance.png` | **Settings > Appearance**: the mode switch, the six light theme cards with Paper selected, and the first dark themes. |
-| `assets/settings-mcp.png` | **Settings > MCP**: the server switched on, the stdio transport, read-only access and the tool list. Light theme. |
-| `assets/settings-sync.png` | **Settings > Sync & backup**: the grid of storage backends, with Hetzner selected and its region, bucket and remote folder fields. Light theme. The "backend" view of the sync section uses it. |
-| `assets/settings-sync-2.png` | **Settings > Sync & backup**, lower part: the access keys, the endpoint, When to sync, Encrypt before upload, Test connection, Sync now and the status "Connected. Last synced 2m ago." Light theme. The "options" view of the sync section uses it. |
-| `assets/welcome.png` | The welcome screen with the lockup, **Create a new folder** and **Open a folder…**. Light theme. |
-| `assets/phone-editor.png` | Android: a note in source mode, with the toolbar above the keyboard. |
+| `assets/focus-mode.png` | Focus mode in the light theme, with the caret in the second paragraph. The image has the paper colour of the page, `#f8f5ef`, so keep the light theme. The page crops part of the empty space above the text. |
+| `assets/settings-appearance.png` | **Settings > Appearance**, with the list of dark themes open. Light theme. |
+| `assets/settings-mcp.png` | **Settings > MCP**: Read & write access, the tool list with rename and delete off, Ask before changes off, and the folders that apps see. Light theme. |
+| `assets/settings-sync.png` | **Settings > Sync & backup**, with the list of storage providers open. Light theme. The "Storage" view of the sync section uses it. |
+| `assets/settings-sync-2.png` | **Settings > Sync & backup** with Hetzner Object Storage: the bucket, the access keys, When to sync, Encrypt before upload, Test connection, Sync now and the status "Connected. Last synced 2m ago." Light theme. The "Options" view of the sync section uses it. |
+| `assets/welcome.png` | The welcome screen with the lockup, the folder Field Notes, **Open a folder…** and **New folder…**. Light theme. |
+| `assets/phone-editor.png` | Android: a note in source mode, with the format buttons above the keyboard. |
 | `assets/phone-preview.png` | Android: a note in preview, with an image. |
-| `assets/phone-switcher.png` | Android: the quick switcher with a query. |
+| `assets/phone-files.png` | Android: the drawer with the folder name, the search button and the file tree. |
 
 These files have another source:
 
 | File | What it shows | How it is made |
 | --- | --- | --- |
 | `assets/og.png` | The social image, 1200 x 630. It shows the lockup, the tagline and `editor-light.png`, like the hero. | With Chromium and ImageMagick. See "Make the social image again". |
-| `assets/quire.mp4` | The promo video, 38 seconds at 2560x1600 and 60 fps, with captions in the picture. The "See it work" section and the root README use it. | Recorded with `quire --script promo.json --video raw.mp4 --fps 60 --pointer --size 1280x800 --scale 2`, then captioned with `ffmpeg drawtext`. `promo.json` is not in this repository. |
+| `assets/quire.mp4` | The promo video, 46 seconds at 2560x1600 and 60 fps. It has no captions. It ends on the lockup and the address of the repository. The "See it work" section and the root README use it. | Recorded with `quire --script promo.json --video raw.mp4 --fps 60 --scale 2 --size 1280x800 --realtime --pointer`. `ffmpeg` then adds the mouse pointer and the end card. `promo.json` is not in this repository. |
 | `assets/quire.gif` | The same video at 960x600 and 12 fps, for the root README. | From `quire.mp4` with `palettegen` and `paletteuse`. |
-| `assets/quire-poster.png` | The poster frame of the video: the new note in preview, with its image. | A frame of the raw recording at 15.8 seconds, resized to 1280x800. |
+| `assets/quire-poster.webp` | The poster frame of the video: the new note in preview, with its image. | A frame of the raw recording at 13.9 seconds, at 2560x1600. |
 
 An image with the class `zoom` shows one part of its screenshot, so the text stays readable. The `style` attribute of the image in `index.html` sets the zoom:
 
-- `--z` is the scale and `--at` is the fixed point. They apply at all widths. The settings and welcome figures use them.
+- `--z` is the scale and `--at` is the fixed point. They apply at all widths. The welcome figure uses them.
 - `--z-sm` and `--at-sm` apply at 640 px and narrower. Most figures use them.
 
 After you replace a screenshot, check that each zoom still frames the correct part of the window.
@@ -134,13 +141,12 @@ cat > "$T/og.html" <<EOF
 <meta charset="utf-8">
 <style>
   @font-face { font-family: "Instrument Sans"; src: url("$R/site/fonts/instrument-sans.woff2"); font-weight: 400 700; }
-  @font-face { font-family: "IBM Plex Mono"; src: url("$R/site/fonts/ibm-plex-mono-regular.woff2"); }
   html, body { margin: 0; width: 1200px; height: 630px; overflow: hidden; background: #f8f5ef; }
   .desk { position: absolute; left: 0; right: 0; top: 380px; bottom: 0; background: #dcd6ca; }
   .lockup { position: absolute; left: 60px; top: 52px; display: flex; align-items: center; gap: calc(0.923em / 4);
     font: 600 112px/0.9 "Instrument Sans"; letter-spacing: -0.05em; color: #2a2723; }
   .lockup svg { width: 0.923em; height: 0.923em; }
-  .tagline { position: absolute; left: 66px; top: 186px; font: 24px "IBM Plex Mono"; color: #5b554d; }
+  .tagline { position: absolute; left: 66px; top: 184px; font: 26px "Instrument Sans"; color: #5b554d; }
   .shot { position: absolute; left: 64px; top: 252px; width: 1072px; border-radius: 10px; overflow: hidden;
     box-shadow: 0 0 0 1px rgba(30,20,5,.1), 0 30px 70px -20px rgba(40,28,10,.4), 0 8px 20px -8px rgba(40,28,10,.18); }
   .shot img { display: block; width: 100%; }

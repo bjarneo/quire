@@ -19,7 +19,7 @@ Each note is a <code>.md</code> file on your disk, so any other app can open it.
 </p>
 
 <p align="center">
-  <a href="site/assets/quire.mp4"><img src="site/assets/quire.gif" width="960" alt="A short recording of Quire. It shows a new note with a link and a tag, bold text and a list from the toolbar, and an image in the preview. Then it shows the quick switcher, focus mode, a dark theme, the sync settings and a locked note."></a>
+  <a href="site/assets/quire.mp4"><img src="site/assets/quire.gif" width="960" alt="A short recording of Quire. It starts with a new note that gets a link, a tag, a list and an image. Then it shows the preview, the tags, the outline, the quick switcher, focus mode, a dark theme, the sync settings and a locked note."></a>
 </p>
 
 ## What you get
@@ -46,7 +46,7 @@ Quire opens a folder and edits the Markdown files in it. There is no database an
 
 <table>
   <tr>
-    <td><img src="site/assets/editor-light.png" alt="Source mode in the light theme, with the file tree, the formatting toolbar, the note and the outline."></td>
+    <td><img src="site/assets/editor-light.png" alt="Source mode in the light theme, with the file tree, the note and the format buttons under it."></td>
     <td><img src="site/assets/preview-dark.png" alt="Preview mode in the dark theme."></td>
   </tr>
   <tr>
@@ -68,9 +68,9 @@ Quire opens a folder and edits the Markdown files in it. There is no database an
 The Android app is the same editor for a phone. It has one pane. A drawer holds the files, and the names of the open notes stand at the top.
 
 <p align="center">
-  <img src="site/assets/phone-editor.png" width="250" alt="Quire on Android with a note in source mode and the Markdown toolbar above the keyboard.">
+  <img src="site/assets/phone-editor.png" width="250" alt="Quire on Android with a note in source mode and the format buttons above the keyboard.">
   <img src="site/assets/phone-preview.png" width="250" alt="Quire on Android with a note in preview that shows an image.">
-  <img src="site/assets/phone-switcher.png" width="250" alt="The quick switcher on Android, with the notes that match a search.">
+  <img src="site/assets/phone-files.png" width="250" alt="The drawer on Android with the file tree.">
 </p>
 
 ## Install

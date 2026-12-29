@@ -56,28 +56,27 @@
   --line: #e1dbcf;
   --accent: #7a4fba;
   --accent-hover: #5c3896;
-  --soft: #ebe3f5;
   --code: #efe9de;
   --button: #7d52bd;
   --button-hover: #6c44a8;
   --on-button: #ffffff;
   --hover: rgba(70, 50, 20, 0.06);
+  --selected: rgba(70, 50, 20, 0.09);
   --raised: #fbf9f5;
   --kbd-line: #d6cfc2;
   --heading-mark: rgba(122, 79, 186, 0.4);
   --underline: rgba(122, 79, 186, 0.4);
   --selection: rgba(138, 95, 201, 0.22);
   --win-shadow: 0 0 0 1px rgba(30, 20, 5, 0.1), 0 30px 70px -20px rgba(40, 28, 10, 0.4), 0 8px 20px -8px rgba(40, 28, 10, 0.18);
-  --seg-shadow: 0 1px 2px rgba(40, 28, 10, 0.14), 0 0 0 1px rgba(40, 28, 10, 0.05);
   --scroll-thumb: rgba(120, 100, 70, 0.28);
   /* The brand mark: three sheets, front to back. Dark values come from mark-on-ink.svg. */
   --mark-front: #7a4fba;
   --mark-mid: #c9bfae;
   --mark-back: #e1dbcf;
-  /* Focus mode screenshot: it melts into the paper in light mode. */
+  /* Focus mode screenshot: it has the paper colour, and its end fades out in light mode. */
   --focus-radius: 0;
   --focus-shadow: none;
-  --focus-mask: linear-gradient(to bottom, transparent 0, #000 12%, #000 74%, transparent 100%), linear-gradient(to right, transparent 0, #000 10%, #000 90%, transparent 100%);
+  --focus-mask: linear-gradient(to bottom, #000 74%, transparent 100%);
 
   --serif: "Newsreader", Georgia, "Times New Roman", serif;
   --sans: "Instrument Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
@@ -102,18 +101,17 @@
     --line: #322e28;
     --accent: #b597e8;
     --accent-hover: #cdb9f1;
-    --soft: #2f2839;
     --code: #27241f;
     --button: #7d52bd;
     --button-hover: #8c62cc;
     --hover: rgba(255, 240, 210, 0.05);
+    --selected: rgba(255, 240, 210, 0.08);
     --raised: #2b2824;
     --kbd-line: #3d3830;
     --heading-mark: rgba(181, 151, 232, 0.42);
     --underline: rgba(181, 151, 232, 0.45);
     --selection: rgba(181, 151, 232, 0.28);
     --win-shadow: 0 0 0 1px rgba(255, 240, 210, 0.07), 0 30px 70px -20px rgba(0, 0, 0, 0.7), 0 8px 20px -8px rgba(0, 0, 0, 0.5);
-    --seg-shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 0 0 1px rgba(255, 240, 210, 0.05);
     --scroll-thumb: rgba(255, 240, 210, 0.16);
     --mark-front: #b597e8;
     --mark-mid: #5f584e;
@@ -135,18 +133,17 @@
   --line: #322e28;
   --accent: #b597e8;
   --accent-hover: #cdb9f1;
-  --soft: #2f2839;
   --code: #27241f;
   --button: #7d52bd;
   --button-hover: #8c62cc;
   --hover: rgba(255, 240, 210, 0.05);
+  --selected: rgba(255, 240, 210, 0.08);
   --raised: #2b2824;
   --kbd-line: #3d3830;
   --heading-mark: rgba(181, 151, 232, 0.42);
   --underline: rgba(181, 151, 232, 0.45);
   --selection: rgba(181, 151, 232, 0.28);
   --win-shadow: 0 0 0 1px rgba(255, 240, 210, 0.07), 0 30px 70px -20px rgba(0, 0, 0, 0.7), 0 8px 20px -8px rgba(0, 0, 0, 0.5);
-  --seg-shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 0 0 1px rgba(255, 240, 210, 0.05);
   --scroll-thumb: rgba(255, 240, 210, 0.16);
   --mark-front: #b597e8;
   --mark-mid: #5f584e;
@@ -391,32 +388,22 @@ strong {
   display: inline-block;
 }
 
-/* A #tag pill, the way preview shows it. */
+/* A #tag, the way the app shows it. */
 .tag {
-  font-family: var(--mono);
-  font-size: 0.86em;
-  padding: 1px 6px;
-  border-radius: 4px;
-  background: var(--soft);
   color: var(--accent);
   white-space: nowrap;
 }
 
-/* Small mono labels, like "outline" and "linked from" in the app. */
+/* Small quiet labels. Like the app, the page uses the mono font only for source and code. */
 .label {
-  font-family: var(--mono);
   font-size: 0.8em;
   color: var(--mute);
-  letter-spacing: 0;
 }
 
-/* Segmented control, as in the app's source/preview switch. */
+/* Segmented control, as in the app's settings: only the selected choice has a fill. */
 .seg {
   display: inline-flex;
   gap: 2px;
-  padding: 2px;
-  border-radius: 8px;
-  background: var(--side);
 }
 .seg button {
   height: 28px;
@@ -424,21 +411,20 @@ strong {
   border: 0;
   border-radius: 6px;
   background: transparent;
-  font-family: var(--mono);
-  font-size: 12px;
+  font-family: var(--sans);
+  font-size: 13px;
   line-height: 1;
-  color: var(--ink2);
+  color: var(--mute);
   white-space: nowrap;
   cursor: pointer;
-  transition: background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+  transition: background-color 0.15s ease, color 0.15s ease;
 }
 .seg button:hover {
   color: var(--ink);
 }
 .seg button[aria-pressed="true"] {
-  background: var(--raised);
+  background: var(--selected);
   color: var(--ink);
-  box-shadow: var(--seg-shadow);
 }
 .seg button:focus-visible {
   outline-offset: 1px;
@@ -446,7 +432,6 @@ strong {
 .seg--small button {
   height: 26px;
   padding: 0 10px;
-  font-size: 11.5px;
 }
 
 /* Buttons */
@@ -534,9 +519,6 @@ strong {
 .theme-switch {
   margin-left: auto;
 }
-.nav + .theme-switch {
-  margin-left: 0;
-}
 html:not(.js) .theme-switch,
 html:not(.js) .figure-bar,
 html:not(.js) .config-bar .seg,
@@ -581,8 +563,7 @@ html:not(.js) .config [data-panel].is-off {
   padding-bottom: 0.08em;
 }
 .tagline {
-  font-family: var(--mono);
-  font-size: clamp(13px, 0.72rem + 0.25vw, 15px);
+  font-size: clamp(15px, 0.86rem + 0.25vw, 17px);
   line-height: 1.6;
   color: var(--mute);
 }
@@ -603,8 +584,7 @@ html:not(.js) .config [data-panel].is-off {
   gap: 10px;
 }
 .meta {
-  font-family: var(--mono);
-  font-size: 12px;
+  font-size: 13px;
   color: var(--mute);
 }
 
@@ -650,6 +630,10 @@ html:not(.js) .config [data-panel].is-off {
     border-radius: 7px;
   }
 }
+/* The settings window alone. The radius covers the corners of the window in the picture. */
+.shot--window {
+  border-radius: 14px;
+}
 
 /* Zoom into one part of a screenshot. Each image sets the scale in --z and the
    fixed point in --at. On small screens, --z-sm and --at-sm apply instead. */
@@ -692,13 +676,15 @@ html:not(.js) .config [data-panel].is-off {
 }
 figcaption {
   margin-top: 16px;
-  font-family: var(--mono);
-  font-size: 12px;
+  font-size: 13px;
   line-height: 1.6;
   color: var(--mute);
 }
 figcaption kbd {
   font-size: 11px;
+}
+figcaption b {
+  font-weight: 500;
 }
 
 /* Sections */
@@ -924,9 +910,7 @@ h3 {
   border-radius: var(--focus-radius);
   box-shadow: var(--focus-shadow);
   -webkit-mask-image: var(--focus-mask);
-  -webkit-mask-composite: source-in;
   mask-image: var(--focus-mask);
-  mask-composite: intersect;
 }
 /* On a phone, show the text column of the screenshot at a size you can read. */
 @media (max-width: 640px) {
@@ -955,7 +939,7 @@ h3 {
   border-bottom: 1px solid var(--line);
 }
 .specimens .label {
-  font-size: 12px;
+  font-size: 13px;
 }
 .specimen {
   font-size: clamp(1.25rem, 1.1rem + 0.6vw, 1.5rem);
@@ -985,17 +969,8 @@ h3 {
 .band--side {
   background: var(--side);
 }
-.band--side .seg {
-  background: var(--paper);
-}
-.band--side .seg button[aria-pressed="true"] {
-  background: var(--side);
-}
 .band--desk {
   background: var(--desk);
-}
-.band--desk .seg {
-  background: var(--side);
 }
 
 /* MCP */
@@ -1069,8 +1044,8 @@ h3 {
   font-size: 13px;
 }
 .tools .label {
-  width: 3.6em;
-  font-size: 12px;
+  width: 2.6rem;
+  font-size: 13px;
 }
 .tools code {
   font-size: 12px;
@@ -1097,9 +1072,8 @@ h3 {
   border-bottom: 1px solid var(--line);
 }
 .facts dt {
-  font-family: var(--mono);
-  font-size: 12px;
-  line-height: 2;
+  font-size: 0.9375rem;
+  line-height: 1.6;
   color: var(--mute);
 }
 .facts dd {
@@ -1149,8 +1123,7 @@ h3 {
 }
 .keys th {
   padding: 0 0 10px;
-  font-family: var(--mono);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 400;
   color: var(--mute);
   text-align: left;
@@ -1243,9 +1216,8 @@ h3 {
   color: var(--ink2);
 }
 .aside {
-  font-family: var(--mono);
-  font-size: 12px;
-  line-height: 1.7;
+  font-size: 13px;
+  line-height: 1.6;
   color: var(--ink2);
 }
 .first-steps {
