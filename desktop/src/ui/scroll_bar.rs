@@ -142,6 +142,12 @@ pub fn scroll_area(v: V, key: &'static str, viewport: El) -> El {
     area(v, key, viewport.grow(1.0)).grow(1.0)
 }
 
+/// `scroll_area` without the bar. The keys are the same, so the viewport stays one element and
+/// keeps its place when the bar comes and goes.
+pub fn bare_area(key: &'static str, viewport: El) -> El {
+    col().key(format!("{key}-area")).w_full().min_w(0.0).min_h(0.0).grow(1.0).child(viewport.key(key).grow(1.0).w_full().min_h(0.0))
+}
+
 /// `scroll_area` for a list that is as tall as its rows, up to `max_h` points.
 pub fn scroll_list(v: V, key: &'static str, max_h: f32, viewport: El) -> El {
     area(v, key, viewport.shrink()).max_h(max_h)

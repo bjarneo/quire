@@ -1311,6 +1311,7 @@ impl App {
         self.focus = !self.focus;
         self.close_menus();
         self.focus_editor(tx);
+        crate::ui::editor::keep_caret_in_view(self, tx);
     }
 
     /// Whether the window has room for the sidebar beside the note.
@@ -1507,7 +1508,7 @@ impl App {
         } else if self.creating.is_some() {
             self.creating = None;
         } else if self.focus {
-            self.focus = false;
+            self.toggle_focus(tx);
         } else if self.left_panel == Panel::Search && self.sidebar_shows() {
             self.close_search(tx);
         } else if self.drawer {

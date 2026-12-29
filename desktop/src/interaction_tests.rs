@@ -1255,3 +1255,143 @@ fn a_press_on_an_empty_part_of_the_window_leaves_the_keys_in_the_note() {
     w.frames(2);
     assert_eq!(w.focused().as_deref(), Some("editor"));
 }
+
+/// The text of a note lands at once. No line slides in from its old place, and no old text stays
+/// under the new text while it fades. The rows of the outline do the same.
+#[test]
+fn the_text_of_a_note_lands_at_once() {
+    /// Each text of the note and of the outline, with its place and how solid it is.
+    fn page(w: &Win) -> Vec<(String, [f32; 4], f32)> {
+        let shows = |e: &rune::ElementInfo| ["doc-content", "outline-list"].iter().any(|part| e.path.contains(part));
+        w.rt.elements().into_iter().filter(shows).filter_map(|e| Some((e.text?, e.rect, e.opacity))).collect()
+    }
+    let words = "word ".repeat(60);
+    let one = format!("# One\n\n{words}\n\n## Part\n\nlast");
+    let two = format!("# Two\n\nshort\n\n## Part\n\n{words}\n\n## List\n\n- a\n- b\n\n[[One]] is the last");
+    let mut w = open("lands", (1280.0, 900.0), &[("One.md", &one), ("Two.md", &two)]);
+    w.act(|s, tx| s.open_file("Two.md", None, tx));
+    w.act(|s, tx| s.open_file("One.md", None, tx));
+    w.act(|s, _| s.persist.right_open = true);
+    w.frames(60);
+    let steps: [(&str, fn(&mut Win)); 11] = [
+        ("another note", |w| w.press("tab:Two.md")),
+        ("the preview", |w| w.key(Key::Command('e'), CMD)),
+        ("another note in the preview", |w| w.press("tab:One.md")),
+        ("the source", |w| w.key(Key::Command('e'), CMD)),
+        ("a new line", |w| w.key(Key::Enter, PLAIN)),
+        ("a line less", |w| w.key(Key::Backspace, PLAIN)),
+        ("a new line in focus mode", |w| {
+            w.key(Key::Command('.'), CMD);
+            w.frames(60);
+            w.key(Key::Enter, PLAIN);
+        }),
+        ("the end of focus mode", |w| {
+            w.key(Key::Escape, PLAIN);
+            w.frames(60);
+        }),
+        ("a new note", |w| w.key(Key::Command('n'), CMD)),
+        ("no note", |w| {
+            // The outline goes with the last note, and as a part around the text it can fade.
+            w.key(Key::Enter, PLAIN);
+            w.act(|s, _| s.persist.right_open = false);
+            w.frames(60);
+            for note in ["Untitled.md", "Two.md", "One.md"] {
+                w.press(&format!("tab:{note}/x"));
+            }
+        }),
+        ("the first note", |w| w.press("file:Two.md")),
+    ];
+    for (what, step) in steps {
+        step(&mut w);
+        let first = page(&w);
+        w.frames(60);
+        assert_eq!(first, page(&w), "{what}");
+    }
+}
+
+/// Focus mode shows the same page without the parts around it. The paragraph with the caret stays
+/// on screen when focus mode starts and when it ends, also far down in a long note, and no second
+/// copy of the text shows while the parts fade.
+#[test]
+fn focus_mode_keeps_your_place_in_a_long_note() {
+    let long: String = (1..=120).map(|i| format!("line {i}\n\n")).collect();
+    let mut w = open("focus-place", (1000.0, 700.0), &[("Plan.md", &long)]);
+    w.act(|s, tx| s.open_file("Plan.md", None, tx));
+    w.scroll(-1500.0);
+    w.press_at(520.0, 400.0);
+    w.frames(30);
+    let line = |w: &mut Win| {
+        let n = w.act(|s, _| {
+            let caret = s.cur_edit().focus;
+            crate::md::line_col(s.active_text(), caret).0
+        });
+        (n, w.rect(&format!("ln-{n}"))[1])
+    };
+    let (n, y) = line(&mut w);
+    assert!(n > 40, "the caret is far down: {n}");
+    for what in ["starts", "ends"] {
+        w.key(Key::Command('.'), CMD);
+        let copies = w.rt.elements().iter().filter(|e| e.key.as_deref() == Some("source")).count();
+        assert_eq!(copies, 1, "one copy of the text shows when focus mode {what}");
+        w.frames(60);
+        let (now, at) = line(&mut w);
+        assert_eq!(now, n);
+        assert!((60.0..620.0).contains(&at), "the line is on screen when focus mode {what}: {at}, before {y}");
+    }
+    assert_eq!(line(&mut w).1, y, "the note is back where it was");
+}
+
+/// The line you type in stays clear of the hint of focus mode, also with typewriter scrolling
+/// off, and also when the line is at the bottom of the window when focus mode starts.
+#[test]
+fn the_caret_stays_clear_of_the_hint_of_focus_mode() {
+    let long: String = (1..=120).map(|i| format!("line {i}\n\n")).collect();
+    for typewriter in [true, false] {
+        let mut w = open("focus-hint", (1000.0, 700.0), &[("Plan.md", &long)]);
+        w.act(|s, tx| {
+            s.persist.settings.typewriter = typewriter;
+            s.open_file("Plan.md", None, tx);
+        });
+        w.scroll(-1500.0);
+        w.press_at(520.0, 640.0);
+        w.frames(30);
+        let caret = |w: &mut Win, what: &str| {
+            w.frames(60);
+            let [_, y, _, h] = w.rt.elements().into_iter().find(|e| e.key.as_deref() == Some("editor")).and_then(|e| e.caret).expect("the note has the keys");
+            let hint = w.rect("focus-hint")[1];
+            assert!(y > 60.0 && y + h < hint - 20.0, "typewriter {typewriter}, {what}: the caret is at {y} to {}, the hint at {hint}", y + h);
+        };
+        w.key(Key::Command('.'), CMD);
+        caret(&mut w, "at the start");
+        for _ in 0..12 {
+            w.key(Key::Enter, PLAIN);
+        }
+        w.typed("words");
+        caret(&mut w, "after 12 lines");
+    }
+}
+
+/// A paragraph can be higher than the window. The row of the caret in it stays on screen when
+/// focus mode starts and when it ends.
+#[test]
+fn focus_mode_keeps_the_row_of_a_long_paragraph() {
+    let long = format!("start\n\n{}\n\nend\n", "one two three ".repeat(400));
+    let mut w = open("focus-row", (1000.0, 700.0), &[("Plan.md", &long)]);
+    w.act(|s, tx| {
+        s.persist.settings.typewriter = false;
+        s.open_file("Plan.md", None, tx);
+    });
+    w.scroll(-900.0);
+    for at in [120.0, 400.0, 640.0] {
+        for (what, key, mods) in [("starts", Key::Command('.'), CMD), ("ends", Key::Command('.'), CMD), ("starts", Key::Command('.'), CMD), ("ends with Esc", Key::Escape, PLAIN)] {
+            // At the end, the note moves up, so a row at the top edge is the one that can go.
+            w.press_at(520.0, if what == "starts" { at } else { 60.0 });
+            w.frames(30);
+            w.key(key, mods);
+            w.frames(60);
+            let top = if what == "starts" { 0.0 } else { crate::ui::BAR_H };
+            let [_, y, _, h] = w.rt.elements().into_iter().find(|e| e.key.as_deref() == Some("editor")).and_then(|e| e.caret).expect("the note has the keys");
+            assert!(y > top && y + h < 700.0, "a press at {at}, focus mode {what}: the caret is at {y}");
+        }
+    }
+}

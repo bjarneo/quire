@@ -59,7 +59,8 @@ pub fn outline(v: V) -> El {
     };
     let quiet = |t: &str| row().h(ROW_H).mx(EDGE).px(TEXT).center_y().child(text(t).font(sans(13.0, 400.0)).color(p.mute));
 
-    let mut c = col().key("outline-list").w_full().pt(14.0).pb(14.0);
+    // The rows of another note land at once, as its text does.
+    let mut c = col().key("outline-list").w_full().pt(14.0).pb(14.0).instant_changes();
     let top = heads.iter().map(|h| h.level).min().unwrap_or(1);
     for (i, h) in heads.iter().enumerate() {
         let at = h.line;

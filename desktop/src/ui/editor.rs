@@ -6,9 +6,9 @@
 
 use std::ops::Range;
 
-use rune::{Color, El, Key, KeyEvent, ScrollSpec, Span, TextEdit, TextStyle, Tx, col, el, rich, row, text, text_input};
+use rune::{Color, El, Key, KeyEvent, ScrollSpec, Span, TextEdit, TextStyle, Transition, Tx, col, el, rich, row, text, text_input};
 
-use super::scroll_bar::{TRACK, scroll_area};
+use super::scroll_bar::{TRACK, bare_area, scroll_area};
 use super::widgets::{label, primary_button};
 use super::{BAR_H, V, foot, outline, preview, sidebar};
 use crate::app::{App, Mode};
@@ -21,6 +21,8 @@ use crate::theme::{self, Pal, sans};
 const TOP: f32 = 42.0;
 /// How far the note fades out at the edges of its area.
 const FADE: f32 = 28.0;
+/// The page colour behind the hint of focus mode, and how far the note fades out above it.
+const HINT: (f32, f32) = (34.0, 56.0);
 
 pub fn body(v: V) -> El {
     let p = v.p;
@@ -42,7 +44,7 @@ pub fn body(v: V) -> El {
         if v.s.drop_over {
             sheet = sheet.box_shadow(rune::Shadow { x: 0.0, y: 0.0, blur: 0.0, spread: 2.0, color: p.acc, inset: true });
         }
-        sheet = if focus { sheet.child(bottom_veil(p, "focus-veil", 34.0, 56.0)).child(focus_hint(v)) } else { sheet.child(foot::foot(v)) };
+        sheet = if focus { sheet.child(bottom_veil(p, "focus-veil", HINT.0, HINT.1)).child(focus_hint(v)) } else { sheet.child(foot::foot(v)) };
     }
     let mut r = row().key("body").grow(1.0).min_h(0.0).w_full();
     if v.left_visible() {
@@ -87,25 +89,30 @@ fn doc_scroll(v: V) -> El {
             column = column.max_w(w);
         }
         let locked = s.active.as_deref().is_some_and(|a| s.note_locked(a));
-        column = column.child(if locked {
+        let note = if locked {
             super::lock::panel(v)
         } else if s.mode == Mode::Source {
             source(v)
         } else {
             preview::preview(v)
-        });
-        content = content.child(column);
+        };
+        // The text lands at once. Lines that slide from their old places cross each other when
+        // another note opens or when you press Enter, and so does old text that fades out. The
+        // place of the note still moves, when the outline or focus mode comes and goes.
+        let at_once = Transition::none();
+        let place = col().key("note-place").w_full().child(note.instant_changes().transition(at_once)).transition(at_once);
+        content = content.child(column.child(place).transition(at_once));
     } else {
         let empty = if s.files().is_empty() { empty_vault(v) } else { no_tab(v) };
         // The bar under a note is not there, so the middle is a little higher than half way.
-        content = content.min_h(v.vh - BAR_H).justify_center().padding(40.0).pb(40.0 + BAR_H).child(empty);
+        content = content.min_h(v.vh - BAR_H).justify_center().padding(40.0).pb(40.0 + BAR_H).child(empty.instant_changes().transition(Transition::none()));
     }
     // A scroll viewport is a column: in a row its content would stretch to the viewport's
     // height and leave nothing to scroll.
     let scroll = col().min_w(0.0).scroll(ScrollSpec { stick_bottom: false }).child(content);
-    // Focus mode is the note alone, without a scroll bar.
+    // Focus mode is the note alone, without a scroll bar. The caret stays clear of the hint.
     if focus {
-        return scroll.key("doc-scroll").grow(1.0).min_h(0.0).w_full();
+        return bare_area("doc-scroll", scroll.scroll_margin(HINT.0 + HINT.1));
     }
     // The caret stays clear of the fade while you type.
     scroll_area(v, "doc-scroll", scroll.scroll_edge_fade(FADE).scroll_margin(FADE))
@@ -138,8 +145,9 @@ fn source(v: V) -> El {
     let edit = s.active.as_ref().and_then(|a| s.edits.get(a));
     let caret = edit.map_or(0, |e| e.focus.min(doc.len()));
     let dim = if v.focus() && s.settings().dim_focus { Some(md::para_range(doc, caret)) } else { None };
-    // Typewriter scrolling needs the row of the caret, so the letter at the caret gets a key.
-    let row_at = (v.focus() && s.settings().typewriter).then(|| md::line_col(doc, caret));
+    // Focus mode keeps the row of the caret in view when it starts, while you type and when it
+    // ends, so the letter at the caret gets a key.
+    let row_at = md::line_col(doc, caret);
 
     let mut mirror = col().key("hl").w_full().a11y_hidden();
     // A palette keeps its address, so a new theme or a new accent draws every line again.
@@ -165,7 +173,7 @@ fn source(v: V) -> El {
         // The lines of this part that focus mode does not dim.
         let bright = dim.map(|(a, b)| a.max(from)..(b + 1).min(to)).map(|r| if r.is_empty() { 0..0 } else { r });
         // The line of the caret and the byte in it, when it is in this part.
-        let caret_in = row_at.filter(|(i, _)| (from..to).contains(i)).map(|(i, start)| (i, caret - start));
+        let caret_in = (from..to).contains(&row_at.0).then(|| (row_at.0, caret - row_at.1));
         let names = &s.names;
         mirror = mirror.child(rune::memo(format!("part-{n}"), (part, kinds, ends, &bright, caret_in, &look), || {
             col().w_full().children(part.iter().enumerate().map(|(k, ln)| {
@@ -175,7 +183,7 @@ fn source(v: V) -> El {
                     line = line.text_highlight(rune::TextHighlight::new(letter_at(ln, at), Color::TRANSPARENT).key("caret-row"));
                 }
                 match &bright {
-                    Some(r) => line.opacity(if r.contains(&i) { 1.0 } else { 0.28 }).opacity_motion(rune::Spring::new(0.2, 0.0)),
+                    Some(r) => line.opacity(if r.contains(&i) { 1.0 } else { 0.28 }),
                     None => line,
                 }
             }))
@@ -266,15 +274,26 @@ fn typewriter(s: &mut App, tx: &mut Tx) {
     if !(s.focus && s.settings().typewriter) {
         return;
     }
+    let lh = s.settings().size as f32 * 1.75;
+    let vh = s.view_h.get();
+    tx.scroll_key_to(caret_row(s), (vh * 0.42 - lh / 2.0).max(0.0));
+}
+
+/// Keeps the caret in the window when focus mode starts or ends, because the note moves then.
+pub fn keep_caret_in_view(s: &mut App, tx: &mut Tx) {
+    let open = s.active.as_deref().is_some_and(|a| !s.note_locked(a));
+    if open && s.mode == Mode::Source {
+        tx.scroll_into_view(caret_row(s));
+    }
+}
+
+/// The key of the row of the caret. An empty line has no letter, so it is the line itself.
+fn caret_row(s: &mut App) -> String {
     let text = s.active_text().to_string();
     let caret = s.cur_edit().focus.min(text.len());
     let (line, start) = md::line_col(&text, caret);
     let empty = text[start..].split('\n').next().is_none_or(str::is_empty);
-    let lh = s.settings().size as f32 * 1.75;
-    let vh = s.view_h.get();
-    // An empty line has no letter, so the line itself lands there.
-    let key = if empty { format!("ln-{line}") } else { "caret-row".into() };
-    tx.scroll_key_to(key, (vh * 0.42 - lh / 2.0).max(0.0));
+    if empty { format!("ln-{line}") } else { "caret-row".into() }
 }
 
 /// The note that the `[[link]]` around the caret names, if any. Code holds no links.
